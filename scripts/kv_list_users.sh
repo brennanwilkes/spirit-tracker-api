@@ -7,7 +7,9 @@ cd "$(dirname "$0")/.."
 # so the namespace is matched by title rather than taken from list order.
 TITLE="$(sed -n 's/^name *= *"\(.*\)" *$/\1/p' wrangler.toml)-kv"
 
-NS="$(npx wrangler kv namespace list | TITLE="$TITLE" node -e '
+# Captured first so a wrangler failure stops the script here instead of surfacing as a JSON.parse error.
+NAMESPACES="$(npx wrangler kv namespace list)"
+NS="$(printf '%s' "$NAMESPACES" | TITLE="$TITLE" node -e '
 const all = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const hits = all.filter((n) => n.title === process.env.TITLE);
 if (hits.length !== 1) throw new Error(`Expected one KV namespace titled ${process.env.TITLE}, found ${hits.length}`);

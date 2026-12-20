@@ -12,6 +12,7 @@ const SKU_RE = /^[A-Za-z0-9:]+$/; // SKU format constraint
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_RULES = 50;
+const MAX_STORE_IDS = 256;
 const MAX_KW = 16;
 const MAX_KW_LEN = 40;
 
@@ -155,7 +156,9 @@ function validateEmailRuleV1(x: any): EmailRuleV1 {
       const ids = filtersIn.storeIds
         .map((s: unknown) => String(s || "").trim())
         .filter((s: string) => s && STORE_ID_RE.test(s));
-      if (ids.length) out.storeIds = [...new Set<string>(ids)].slice(0, 64);
+      const uniqueIds = [...new Set<string>(ids)];
+      if (uniqueIds.length > MAX_STORE_IDS) throw new Error(`storeIds must have at most ${MAX_STORE_IDS} entries`);
+      if (uniqueIds.length) out.storeIds = uniqueIds;
     } else if (filtersIn.storeId != null) {
       const s = String(filtersIn.storeId || "").trim();
       if (!s || !STORE_ID_RE.test(s)) throw new Error("storeId must be a small slug");
@@ -401,7 +404,7 @@ export function validateEmailEventPackV1(body: any): EmailEventPackV1 {
       cn && typeof cn === "object" && !Array.isArray(cn) &&
       typeof cn.priceNum === "number" && Number.isFinite(cn.priceNum) &&
       Array.isArray(cn.storeIds)
-        ? { priceNum: cn.priceNum, storeIds: cn.storeIds.filter((x: any) => typeof x === "string").slice(0, 64) }
+        ? { priceNum: cn.priceNum, storeIds: cn.storeIds.filter((x: any) => typeof x === "string").slice(0, MAX_STORE_IDS) }
         : null;
 
     const offersIn = Array.isArray(v.offersNow) ? v.offersNow : [];
