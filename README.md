@@ -10,6 +10,11 @@ Small hobby API:
 
 ## Endpoints
 
+### Public product search
+`GET /v1/products`, `/v1/products/<sku>`, `/v1/stores`: no auth, any origin. Code: `src/public_api.ts`. Contract:
+`docs/public-api.md` in the spirit-tracker repo, whose site deploy publishes the data. Check:
+`node scripts/check_public_api.mjs <site-dir>/data/api/v1`.
+
 ### Auth
 - `POST /signup` → `{ email, password }` → `{ token, userId }`
 - `POST /login` → `{ email, password }` → `{ token, userId }`

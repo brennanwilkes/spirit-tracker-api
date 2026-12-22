@@ -135,10 +135,10 @@ function validateEmailRuleV1(x: any): EmailRuleV1 {
     const kwNoneRaw = Array.isArray(filtersIn.keywordsNone) ? filtersIn.keywordsNone : [];
 
     const kwAny = uniqStrings(
-      kwAnyRaw.map(sanitizeKeyword).filter((v): v is string => !!v).slice(0, MAX_KW)
+      kwAnyRaw.map(sanitizeKeyword).filter((v: unknown): v is string => !!v).slice(0, MAX_KW)
     );
     const kwNone = uniqStrings(
-      kwNoneRaw.map(sanitizeKeyword).filter((v): v is string => !!v).slice(0, MAX_KW)
+      kwNoneRaw.map(sanitizeKeyword).filter((v: unknown): v is string => !!v).slice(0, MAX_KW)
     );
 
     const out: any = {};

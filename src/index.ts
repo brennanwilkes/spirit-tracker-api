@@ -11,6 +11,7 @@ import { handleOauth } from './oauth';
 import { sendMailSmtp } from './smtp';
 import { buildEmailAlert } from "./email_alert";
 import { dispatchTrackerRun } from './tracker_schedule';
+import { handlePublicApi } from './public_api';
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   let t: any;
@@ -895,6 +896,7 @@ async function router(req: Request, env: Env): Promise<Response> {
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
+    if (new URL(req.url).pathname.startsWith('/v1')) return handlePublicApi(req);
     try {
       return await router(req, env);
     } catch (err: any) {
