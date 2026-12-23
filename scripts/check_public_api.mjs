@@ -67,7 +67,6 @@ const CASES = [
   ['&region=ab&minPrice=60.5', (o) => stores.get(o.store).region === 'ab' && o.price !== null && o.price >= 60.5],
   ['&city=victoria,calgary', (o) => stores.get(o.store).cities.some((c) => ['victoria', 'calgary'].includes(c))],
   ['&favourite=true&offers=all', (o) => stores.get(o.store).favourite],
-  ['&priceBasis=tax-in', (o) => stores.get(o.store).priceBasis === 'tax-in'],
   ['&minSizeMl=500&pack=false', (o) => o.sizeMl !== null && o.sizeMl >= 500 && !o.pack],
   ['&maxSizeMl=375&unknownSize=include', (o) => o.sizeMl === null || o.sizeMl <= 375],
   ['&minRarity=0.7', (o, p) => p.rarity !== null && p.rarity >= 0.7],

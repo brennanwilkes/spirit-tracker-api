@@ -17,7 +17,7 @@ const MAX_RANGES = 20;
 const LOOKUP_TTL_MS = 5 * 60 * 1000;
 const DAY_MS = 86_400_000;
 
-type StoreRow = [id: string, region: string, cities: string[], favourite: boolean, priceBasis: string | null];
+type StoreRow = [id: string, region: string, cities: string[], favourite: boolean];
 
 // Written by lookupFor() in build_public_api.mjs, which documents each column.
 type Lookup = {
@@ -57,7 +57,7 @@ const SORTS: Record<string, (lk: Lookup) => (h: Hit) => number> = {
 };
 
 const PRODUCT_PARAMS = [
-  'type', 'stock', 'store', 'region', 'city', 'favourite', 'priceBasis', 'q', 'minPrice', 'maxPrice', 'minSizeMl',
+  'type', 'stock', 'store', 'region', 'city', 'favourite', 'q', 'minPrice', 'maxPrice', 'minSizeMl',
   'maxSizeMl', 'unknownSize', 'pack', 'minRarity', 'maxRarity', 'newSince', 'priceDropSince', 'restockedSince',
   'soldOutSince', 'offers', 'sort', 'limit', 'offset',
 ];
@@ -221,7 +221,6 @@ function findHits(lk: Lookup, q: URLSearchParams, stock: string): Hit[] {
   const storeIds = listOf(q, 'store', new Set(lk.stores.map((s) => s[0])));
   const regions = listOf(q, 'region', new Set(lk.stores.map((s) => s[1])));
   const cities = listOf(q, 'city', new Set(lk.stores.flatMap((s) => s[2])));
-  const bases = listOf(q, 'priceBasis', new Set(['pre-tax', 'tax-in']));
   const favourite = oneOf(q, 'favourite', ['true', 'false']);
   const pack = oneOf(q, 'pack', ['true', 'false']);
   const unknownSize = oneOf(q, 'unknownSize', ['include', 'exclude']) === 'include';
@@ -242,11 +241,10 @@ function findHits(lk: Lookup, q: URLSearchParams, stock: string): Hit[] {
   const eventSince = stock === 'in' ? restockedSince : soldOutSince;
 
   const storeOk = lk.stores.map(
-    ([id, region, storeCities, fav, basis]) =>
+    ([id, region, storeCities, fav]) =>
       (storeIds === null || storeIds.has(id)) &&
       (regions === null || regions.has(region)) &&
       (cities === null || storeCities.some((c) => cities.has(c))) &&
-      (bases === null || (basis !== null && bases.has(basis))) &&
       (favourite === null || fav === (favourite === 'true')),
   );
 
