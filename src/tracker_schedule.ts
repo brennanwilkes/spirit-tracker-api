@@ -2,8 +2,8 @@ import type { Env } from './types';
 
 // Starts the spirit-tracker scrape workflow at fixed Pacific times. GitHub's own `schedule:`
 // fired 2-5 h late and dropped ~31% of triggers (measured 2026-09-14..10-05), so the tracker
-// workflow is dispatch-only and this Worker cron is its clock. The cron fires at :25 and :48
-// every hour; matching on Pacific wall time makes it DST-proof (the one cost: 02:48 does not
+// workflow is dispatch-only and this Worker cron is its clock. The cron fires every minute
+// (src/newsletter_trigger.ts needs that); matching on Pacific wall time makes it DST-proof (the one cost: 02:48 does not
 // exist on the spring-forward day, so that small run is skipped once a year).
 //
 // Lead times come from measured run durations so the email lands on the hour:
@@ -33,9 +33,12 @@ export function trackerSlotFor(scheduledTimeMs: number): { mode: 'big' | 'small'
 // Fire-and-forget: one request, no retries, no KV. A failed dispatch only skips that slot.
 export async function dispatchTrackerRun(scheduledTimeMs: number, env: Env): Promise<void> {
   const slot = trackerSlotFor(scheduledTimeMs);
-  console.log(`tracker cron: pacific=${PACIFIC_HHMM.format(new Date(scheduledTimeMs))} slot=${slot === null ? 'none' : slot.mode} tokenLen=${env.GH_DISPATCH_TOKEN?.length ?? 'unset'}`);
   if (slot === null) return;
+  console.log(`tracker cron: pacific=${PACIFIC_HHMM.format(new Date(scheduledTimeMs))} slot=${slot.mode} tokenLen=${env.GH_DISPATCH_TOKEN?.length ?? 'unset'}`);
+  await startTrackerRun(env, { mode: slot.mode, vpn: String(slot.vpn) });
+}
 
+export async function startTrackerRun(env: Env, inputs: { mode: 'big' | 'small'; vpn: string; stores?: string }): Promise<void> {
   const res = await fetch(
     'https://api.github.com/repos/brennanwilkes/spirit-tracker/actions/workflows/cron_tracker.yaml/dispatches',
     {
@@ -47,11 +50,11 @@ export async function dispatchTrackerRun(scheduledTimeMs: number, env: Env): Pro
         'user-agent': 'spirit-tracker-api',
         'content-type': 'application/json',
       },
-      body: JSON.stringify({ ref: 'main', inputs: { mode: slot.mode, vpn: String(slot.vpn) } }),
+      body: JSON.stringify({ ref: 'main', inputs }),
     },
   );
   if (res.status !== 204) {
-    throw new Error(`tracker dispatch (${slot.mode}) failed: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
+    throw new Error(`tracker dispatch (${JSON.stringify(inputs)}) failed: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
   }
-  console.log(`tracker dispatch ok: mode=${slot.mode} vpn=${slot.vpn}`);
+  console.log(`tracker dispatch ok: ${JSON.stringify(inputs)}`);
 }

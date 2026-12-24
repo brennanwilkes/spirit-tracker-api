@@ -35,7 +35,7 @@ function dotStuff(text: string): string {
     .join("\r\n");
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   let t: any;
   const timeout = new Promise<T>((_, rej) => {
     t = setTimeout(() => rej(new Error(`${label} timed out after ${ms}ms`)), ms);

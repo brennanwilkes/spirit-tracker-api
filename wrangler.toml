@@ -19,7 +19,7 @@ enabled = true
 
 # Clock for the spirit-tracker scrape workflow; src/tracker_schedule.ts picks the Pacific slots.
 [triggers]
-crons = ["25,48 * * * *"]
+crons = ["* * * * *"]
 
 [[kv_namespaces]]
 binding = "AUTH_KV"
