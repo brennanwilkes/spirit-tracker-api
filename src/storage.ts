@@ -31,7 +31,7 @@ export async function putAccountResource(env: Env, userId: string, resource: Res
   return kvPutJson(env.AUTH_KV, keys.acct(userId, resource), value);
 }
 
-export async function getAccountResource(env: Env, userId: string, resource: Resource): Promise<unknown | null> {
+export async function getAccountResource(env: Pick<Env, 'AUTH_KV'>, userId: string, resource: Resource): Promise<unknown | null> {
   return kvGetJson<unknown>(env.AUTH_KV, keys.acct(userId, resource));
 }
 

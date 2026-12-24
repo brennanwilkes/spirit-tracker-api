@@ -1,0 +1,28 @@
+{
+  // The MCP server (src/mcp/). Deployed on its own, so that a fault in it cannot stop logins, alert emails or the scrape clock,
+  // which live in the main worker (wrangler.toml).
+  "name": "spirit-tracker-mcp",
+  "main": "src/mcp/index.ts",
+  "compatibility_date": "2026-09-01",
+  // Client documents are fetched from addresses that strangers choose; this flag keeps those fetches on the public internet.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "account_id": "a53d0d3cb40662b52e001ffd082d2f1f",
+  "observability": { "enabled": true },
+  "vars": {
+    "MCP_ORIGIN": "https://spirit-tracker-mcp.brennan-a53.workers.dev",
+    "SITE_ORIGIN": "https://spirit.codexwilkes.com",
+    // "on" adds the tools that change things (phase 3): shortlist edits, undo, name matching, saved stores and alert rules.
+    "WRITE_TOOLS": "off"
+  },
+  "kv_namespaces": [
+    { "binding": "AUTH_KV", "id": "b412523876c5462bac391571617cc689" },
+    { "binding": "OAUTH_KV", "id": "PASTE_OAUTH_KV_ID" }
+  ],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "spirit-tracker-db", "database_id": "08130b55-ba9f-47b2-bd8b-d991579daaa6", "migrations_dir": "migrations" }
+  ],
+  "ratelimits": [
+    { "name": "TOOL_LIMIT", "namespace_id": "4101", "simple": { "limit": 60, "period": 60 } },
+    { "name": "SIGN_IN_LIMIT", "namespace_id": "4102", "simple": { "limit": 5, "period": 60 } }
+  ]
+}

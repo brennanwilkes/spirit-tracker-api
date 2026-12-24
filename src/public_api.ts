@@ -40,7 +40,7 @@ type Lookup = {
 type Product = { id: string; offers: unknown[]; [k: string]: unknown };
 type Hit = { product: number; offers: number[]; price: number };
 
-class BadRequest extends Error {}
+export class BadRequest extends Error {}
 class NotFound extends Error {}
 /** The lookup and the product file came from two different deploys. */
 class StaleLookup extends Error {}
@@ -119,7 +119,7 @@ function requireType(q: URLSearchParams): string {
 }
 
 /** Same rules as the site's search: accents folded, every word must match, as a substring unless one letter. */
-function queryWords(raw: string): string[] {
+export function queryWords(raw: string): string[] {
   const words = raw
     .replace(/['’`]s\b/gi, '')
     .normalize('NFD')

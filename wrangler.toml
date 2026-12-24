@@ -24,3 +24,16 @@ crons = ["* * * * *"]
 [[kv_namespaces]]
 binding = "AUTH_KV"
 id = "__KV_ID__"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "spirit-tracker-db"
+database_id = "08130b55-ba9f-47b2-bd8b-d991579daaa6"
+migrations_dir = "migrations"
+
+[[ratelimits]]
+name = "SIGN_IN_LIMIT"
+namespace_id = "4001"
+  [ratelimits.simple]
+  limit = 5
+  period = 60

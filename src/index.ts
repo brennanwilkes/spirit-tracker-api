@@ -13,6 +13,8 @@ import { buildEmailAlert } from "./email_alert";
 import { dispatchTrackerRun } from './tracker_schedule';
 import { scrapeStoresWithNewsletters } from './newsletter_trigger';
 import { handlePublicApi } from './public_api';
+import { signTicket } from './ticket';
+import { applyChanges, asLists, markNewAccount, readBottles, replaceList, TooManyChanges } from './bottles';
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   let t: any;
@@ -62,36 +64,6 @@ async function issueActionToken(env: Env, typ: ActionType, userId: string, email
   return signJwt({ sub: userId, exp, iss: env.JWT_ISS, aud: env.JWT_AUD, typ, jti, email }, env.JWT_SECRET);
 }
 
-function mergeBoolMapIntoStringArray(existing: unknown, patch: Record<string, boolean>): string[] {
-  const cur = Array.isArray(existing) ? existing.filter((x) => typeof x === 'string') : [];
-  const set = new Set(cur);
-
-  for (const [k, v] of Object.entries(patch)) {
-    if (v) set.add(k);
-    else set.delete(k);
-  }
-
-  return Array.from(set);
-}
-
-function mergeScore(existing: unknown, patch: Record<string, number | null>): Record<string, number> {
-  const cur: Record<string, number> = {};
-
-  if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
-    for (const [k, v] of Object.entries(existing as Record<string, unknown>)) {
-      if (typeof k !== 'string' || k.length > 256) continue;
-      if (typeof v === 'number' && Number.isFinite(v)) cur[k] = v;
-    }
-  }
-
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === null) delete cur[k];
-    else cur[k] = v;
-  }
-
-  return cur;
-}
-
 async function handleAccountPost(req: Request, env: Env, userId: string, resource: (typeof RESOURCES)[number]): Promise<Response> {
   const sub = await requireAuthSub(req, env);
   if (sub !== userId) return errorJson(req, 403, 'Forbidden');
@@ -99,18 +71,15 @@ async function handleAccountPost(req: Request, env: Env, userId: string, resourc
   const body = await readJson<any>(req);
 
   if (resource === 'favourites' || resource === 'sampled') {
-    const patch = validateBoolMap(body, resource);
-    const existing = await getAccountResource(env, userId, resource);
-    const merged = mergeBoolMapIntoStringArray(existing ?? defaultValue(resource), patch);
-    await putAccountResource(env, userId, resource, merged);
+    const field = resource === 'favourites' ? 'favourite' : 'sampled';
+    const patch = Object.entries(validateBoolMap(body, resource));
+    await applyChanges(env, userId, patch.map(([sku, on]) => ({ sku, [field]: on })));
     return json(req, 200, { ok: true });
   }
 
   if (resource === 'score') {
-    const patch = validateScorePatch(body); // number | null
-    const existing = await getAccountResource(env, userId, 'score');
-    const merged = mergeScore(existing ?? defaultValue('score'), patch);
-    await putAccountResource(env, userId, 'score', merged);
+    const patch = Object.entries(validateScorePatch(body)); // number | null
+    await applyChanges(env, userId, patch.map(([sku, score]) => ({ sku, score })));
     return json(req, 200, { ok: true });
   }
 
@@ -142,9 +111,7 @@ async function handleSignup(req: Request, env: Env): Promise<Response> {
     STEP_MS,
     'putAccountResource(details)'
   );
-  await withTimeout(putAccountResource(env, userId, 'favourites', []), STEP_MS, 'putAccountResource(favourites)');
-  await withTimeout(putAccountResource(env, userId, 'sampled', []), STEP_MS, 'putAccountResource(sampled)');
-  await withTimeout(putAccountResource(env, userId, 'score', {}), STEP_MS, 'putAccountResource(score)');
+  await withTimeout(markNewAccount(env, userId), STEP_MS, 'markNewAccount');
 
   const token = await withTimeout(
     issueActionToken(env, 'email_verify', userId, email, EMAIL_VERIFY_TTL_SECONDS),
@@ -174,9 +141,6 @@ async function handleSignup(req: Request, env: Env): Promise<Response> {
     // rollback best-effort
     try { await env.AUTH_KV.delete(keys.emailIndex(email)); } catch {}
     try { await env.AUTH_KV.delete(keys.acct(userId, 'details')); } catch {}
-    try { await env.AUTH_KV.delete(keys.acct(userId, 'favourites')); } catch {}
-    try { await env.AUTH_KV.delete(keys.acct(userId, 'sampled')); } catch {}
-    try { await env.AUTH_KV.delete(keys.acct(userId, 'score')); } catch {}
     const msg = typeof e?.message === 'string' ? e.message : 'Failed to send verification email';
     return errorJson(req, 500, msg);
   }
@@ -571,6 +535,7 @@ async function handleEmailPack(req: Request, env: Env): Promise<Response> {
     events: any[];
   }> = [];
 
+  const failures: Array<{ uuid: string; error: string }> = [];
   let scannedAccounts = 0;
   let matchedAccounts = 0;
 
@@ -607,9 +572,12 @@ async function handleEmailPack(req: Request, env: Env): Promise<Response> {
       const needsShortlist = rules.some((r: any) => r.scope === "shortlist");
       const favs = new Set<string>();
       if (needsShortlist) {
-        const favArr = await getAccountResource(env, userId, "favourites");
-        if (Array.isArray(favArr)) {
-          for (const x of favArr) if (typeof x === "string" && x.trim()) favs.add(x.trim());
+        // One unreadable list must not stop everyone else's alerts.
+        try {
+          for (const b of await readBottles(env, userId)) if (b.favourite) favs.add(b.sku);
+        } catch (e: any) {
+          failures.push({ uuid: userId, error: `shortlist: ${e?.message}` });
+          continue;
         }
       }
 
@@ -652,7 +620,6 @@ async function handleEmailPack(req: Request, env: Env): Promise<Response> {
   let attempted = 0;
   let sent = 0;
   const sentSummary: Array<{ uuid: string; skus: string[] }> = [];
-  const failures: Array<{ uuid: string; error: string }> = [];
   
   for (const job of jobs) {
     attempted++;
@@ -755,7 +722,10 @@ async function handleUnsubscribe(req: Request, env: Env): Promise<Response> {
   return htmlPage(200, 'You’re unsubscribed', '<p>You won’t receive any more Spirit Tracker alert emails. You can set up new rules from your settings at any time.</p>');
 }
 
-function parseAccountRoute(pathname: string): { userId: string; resource: (typeof RESOURCES)[number] } | null {
+// "bottles" is read-only: favourites, sampled and score in one answer.
+type AccountRoute = (typeof RESOURCES)[number] | 'bottles';
+
+function parseAccountRoute(pathname: string): { userId: string; resource: AccountRoute } | null {
   const clean = trimTrailingSlashes(pathname);
   const parts = clean.split('/').filter(Boolean);
   if (parts.length !== 3) return null;
@@ -763,7 +733,7 @@ function parseAccountRoute(pathname: string): { userId: string; resource: (typeo
   const userId = parts[1];
   const resource = parts[2];
   if (!UUID_RE.test(userId)) return null;
-  if (!RESOURCES.includes(resource as any)) return null;
+  if (resource !== 'bottles' && !RESOURCES.includes(resource as any)) return null;
   return { userId, resource: resource as any };
 }
 
@@ -771,7 +741,7 @@ async function handleAccountGet(
   req: Request,
   env: Env,
   userId: string,
-  resource: (typeof RESOURCES)[number]
+  resource: AccountRoute
 ): Promise<Response> {
   // Details are NEVER public
   if (resource === 'details') {
@@ -791,8 +761,10 @@ async function handleAccountGet(
     if (sub !== userId) return errorJson(req, 403, 'Forbidden');
   }
 
-  const value = (await getAccountResource(env, userId, resource)) ?? defaultValue(resource);
-  return json(req, 200, value as any);
+  if (resource === 'stores') return json(req, 200, ((await getAccountResource(env, userId, 'stores')) ?? defaultValue('stores')) as any);
+
+  const lists = asLists(await readBottles(env, userId));
+  return json(req, 200, resource === 'bottles' ? lists : lists[resource]);
 }
 
 async function handleAccountPut(req: Request, env: Env, userId: string, resource: (typeof RESOURCES)[number]): Promise<Response> {
@@ -801,27 +773,32 @@ async function handleAccountPut(req: Request, env: Env, userId: string, resource
 
   const body = await readJson<any>(req);
 
-  let value: unknown;
   switch (resource) {
     case 'details':
-      value = validateDetails(body);
-      break;
-    case 'favourites':
-      value = validateStringArray(body, 'favourites');
-      break;
-    case 'sampled':
-      value = validateStringArray(body, 'sampled');
+      await putAccountResource(env, userId, 'details', validateDetails(body));
       break;
     case 'stores':
-      value = validateStringArray(body, 'stores');
+      await putAccountResource(env, userId, 'stores', validateStringArray(body, 'stores'));
+      break;
+    case 'favourites':
+    case 'sampled':
+      await replaceList(env, userId, resource, validateStringArray(body, resource));
       break;
     case 'score':
-      value = validateScore(body);
+      await replaceList(env, userId, 'score', validateScore(body));
       break;
   }
-
-  await putAccountResource(env, userId, resource, value);
   return json(req, 200, { ok: true });
+}
+
+/** Only verified accounts can log in, so having a session is enough proof. */
+async function handleConnectTicket(req: Request, env: Env): Promise<Response> {
+  const userId = await requireAuthSub(req, env);
+  if (env.CONNECT_SECRET === undefined) return errorJson(req, 503, 'Connecting apps is not set up yet');
+  const { purpose, state } = await readJson<any>(req);
+  if (purpose === 'manage') return json(req, 200, { ticket: await signTicket(env.CONNECT_SECRET, userId, 'manage', '') });
+  if (purpose !== 'connect' || typeof state !== 'string' || state === '' || state.length > 512) return errorJson(req, 400, 'Invalid request');
+  return json(req, 200, { ticket: await signTicket(env.CONNECT_SECRET, userId, 'connect', state) });
 }
 
 async function router(req: Request, env: Env): Promise<Response> {
@@ -859,6 +836,11 @@ async function router(req: Request, env: Env): Promise<Response> {
     return json(req, 200, { token: await issueToken(env, userId), userId });
   }
 
+  if (pathname === '/connect/ticket') {
+    if (req.method !== 'POST') return errorJson(req, 405, 'Method not allowed');
+    return handleConnectTicket(req, env);
+  }
+
   if (pathname === '/verify-email') {
     if (req.method !== 'GET') return errorJson(req, 405, 'Method not allowed');
     return handleVerifyEmail(req, env);
@@ -887,6 +869,7 @@ async function router(req: Request, env: Env): Promise<Response> {
   const acct = parseAccountRoute(pathname);
   if (acct) {
     if (req.method === 'GET') return handleAccountGet(req, env, acct.userId, acct.resource);
+    if (acct.resource === 'bottles') return errorJson(req, 405, 'Method not allowed');
     if (req.method === 'PUT') return handleAccountPut(req, env, acct.userId, acct.resource);
     if (req.method === 'POST') return handleAccountPost(req, env, acct.userId, acct.resource);
     return errorJson(req, 405, 'Method not allowed');
@@ -903,12 +886,12 @@ export default {
     } catch (err: any) {
       const msg = typeof err?.message === 'string' ? err.message : 'Internal error';
     
-      const isKvDailyLimit =
-        /kv\s*put\(\)\s*limit exceeded/i.test(msg) ||
-        /put\(\)\s*limit exceeded/i.test(msg);
+      // The second is D1's wording, for reads and for writes.
+      const isDailyLimit = /put\(\)\s*limit exceeded/i.test(msg) || /exceeded D1's free tier daily/i.test(msg);
+
     
       const status =
-        isKvDailyLimit ? 429 :
+        isDailyLimit || err instanceof TooManyChanges ? 429 :
         msg.includes('Missing bearer token') || msg.includes('Invalid token') || msg.includes('Token expired') ? 401 :
         msg.includes('Expected application/json') || msg.includes('Invalid') || msg.includes('must') ? 400 :
         500;

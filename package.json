@@ -13,5 +13,8 @@
     "@cloudflare/workers-types": "^5.20260910.1",
     "typescript": "5.9.3",
     "wrangler": "4.131.0"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.5.0"
   }
 }

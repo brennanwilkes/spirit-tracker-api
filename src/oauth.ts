@@ -5,6 +5,7 @@ import { signJwt } from './jwt';
 import { bytesToB64Url } from './base64url';
 import { getDetails, getEmailIndex, putAccountResource, putEmailIndex } from './storage';
 import { normalizeEmail } from './validate';
+import { countToday, markNewAccount } from './bottles';
 
 const STATE_TTL_SECONDS = 10 * 60;
 
@@ -70,9 +71,7 @@ async function getOrCreateUserIdByEmail(env: Env, emailRaw: string): Promise<str
 
   // Default account docs (same as signup), but OAuth does not require verify
   await putAccountResource(env, userId, 'details', { public: false, createdAt: nowIso(), email, requiresVerify: false, verifiedAt: nowIso() });
-  await putAccountResource(env, userId, 'favourites', []);
-  await putAccountResource(env, userId, 'sampled', []);
-  await putAccountResource(env, userId, 'score', {});
+  await markNewAccount(env, userId);
   return userId;
 }
 
@@ -171,6 +170,11 @@ export async function handleOauth(req: Request, env: Env): Promise<Response | nu
   if (req.method !== 'GET') return errorJson(req, 405, 'Method not allowed');
 
   if (action === 'start') {
+    // Each start writes to KV before anyone has signed in, and the account's 1,000 daily writes are shared with sign-up and
+    // login: without a cap a stranger could block both for the day.
+    const address = req.headers.get('CF-Connecting-IP') ?? 'local';
+    const allowed = (await env.SIGN_IN_LIMIT.limit({ key: address })).success && (await countToday(env, `oauth-start:${address}`, 30)) && (await countToday(env, 'oauth-start', 150));
+    if (!allowed) return errorJson(req, 429, 'Too many sign-in attempts. Try again in a minute, or log in with your email.');
     const state = randState();
     await putState(env, provider, state);
 

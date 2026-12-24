@@ -1,5 +1,9 @@
 export interface Env {
   AUTH_KV: KVNamespace;
+  DB: D1Database;
+  SIGN_IN_LIMIT: RateLimit;
+  // Shared with the MCP worker only; see ticket.ts. Unset until that worker is in use.
+  CONNECT_SECRET?: string;
   JWT_SECRET: string;
   JWT_ISS: string;
   JWT_AUD: string;
