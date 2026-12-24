@@ -4,15 +4,15 @@ import { withTimeout } from './smtp';
 import { startTrackerRun } from './tracker_schedule';
 import type { Env } from './types';
 
-// Each store newsletter is subscribed as spirit+<storeKey>@codexwilkes.com. Every minute this looks for new
-// mail to such an address and starts a scrape of that store. The recipient names the store because the sender
+// Each store newsletter is subscribed as spirit+<storeKey>@codexwilkes.com, and that mail is forwarded to a Gmail
+// account of its own (NEWSLETTER_USERNAME), so this never reads the owner's mailbox (MAIL_USERNAME). Every minute
+// this looks for new mail and starts a scrape of that store. The recipient names the store because the sender
 // can't: newsletters come from shared services (Klaviyo, Mailchimp, Shopify).
 
 const IMAP_HOST = 'imap.gmail.com';
 // Not INBOX: a filter that archives newsletters would hide them.
 const MAILBOX = '[Gmail]/All Mail';
-const STORE_ADDRESS = /\bspirit\+([a-z0-9]+)@codexwilkes\.com/gi;
-const STATE_KEY = 'newsletter/state';
+const STORE_ADDRESS = /(?<![\w.+-])spirit\+([a-z0-9]+)@codexwilkes\.com/gi;
 const REPEAT_WINDOW_MS = 15 * 60 * 1000;
 // Unrelated mail also moves the position. Saving it in steps keeps KV writes (1,000/day, shared with logins) low.
 const SAVE_POSITION_EVERY = 25;
@@ -59,7 +59,7 @@ async function readNewMail(env: Env, state: State | null): Promise<NewMail> {
 
   try {
     await readUntil(/^\* OK[^\r\n]*\r\n/);
-    await command('LOGIN', `${quoted(env.MAIL_USERNAME)} ${quoted(env.MAIL_PASSWORD)}`);
+    await command('LOGIN', `${quoted(env.NEWSLETTER_USERNAME)} ${quoted(env.NEWSLETTER_PASSWORD)}`);
     // EXAMINE is read-only, so nothing gets marked as read.
     const box = await command('EXAMINE', quoted(MAILBOX));
     const uidValidity = numberFrom(box, /\[UIDVALIDITY (\d+)\]/);
@@ -86,7 +86,12 @@ async function knownStoreKeys(): Promise<Set<string>> {
 }
 
 export async function scrapeStoresWithNewsletters(now: number, env: Env): Promise<void> {
-  const state = await env.AUTH_KV.get<State>(STATE_KEY, 'json');
+  if (!env.NEWSLETTER_USERNAME?.includes('@') || !env.NEWSLETTER_PASSWORD) {
+    throw new Error('NEWSLETTER_USERNAME (full address) / NEWSLETTER_PASSWORD not configured');
+  }
+  // Per account: message numbers from one mailbox mean nothing in another.
+  const stateKey = `newsletter/state/${env.NEWSLETTER_USERNAME}`;
+  const state = await env.AUTH_KV.get<State>(stateKey, 'json');
   const mail = await withTimeout(readNewMail(env, state), 20000, 'IMAP check');
 
   const lastRun = state === null ? {} : { ...state.lastRun };
@@ -114,7 +119,7 @@ export async function scrapeStoresWithNewsletters(now: number, env: Env): Promis
     mail.lastUid - state.lastUid >= SAVE_POSITION_EVERY
   ) {
     const next: State = { uidValidity: mail.uidValidity, lastUid: mail.lastUid, lastRun };
-    await env.AUTH_KV.put(STATE_KEY, JSON.stringify(next));
+    await env.AUTH_KV.put(stateKey, JSON.stringify(next));
   }
 
   if (toRun.length > 0) {

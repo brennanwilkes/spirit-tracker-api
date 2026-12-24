@@ -20,6 +20,10 @@ export interface Env {
   MAIL_PORT: string;          // e.g. "587" (STARTTLS) or "465" (TLS)
   MAIL_USERNAME: string;  //set by GH actions
   MAIL_PASSWORD: string;  //set by GH actions
+
+  // Separate Gmail account that only receives store newsletters. Set by GH actions.
+  NEWSLETTER_USERNAME: string;
+  NEWSLETTER_PASSWORD: string; // Google app password
 }
 
 export type EmailIndex = {
