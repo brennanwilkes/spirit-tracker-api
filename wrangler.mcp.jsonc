@@ -16,7 +16,7 @@
   },
   "kv_namespaces": [
     { "binding": "AUTH_KV", "id": "b412523876c5462bac391571617cc689" },
-    { "binding": "OAUTH_KV", "id": "PASTE_OAUTH_KV_ID" }
+    { "binding": "OAUTH_KV", "id": "26c821c2a6b440ad950174b5b2e9c02b" }
   ],
   "d1_databases": [
     { "binding": "DB", "database_name": "spirit-tracker-db", "database_id": "08130b55-ba9f-47b2-bd8b-d991579daaa6", "migrations_dir": "migrations" }
