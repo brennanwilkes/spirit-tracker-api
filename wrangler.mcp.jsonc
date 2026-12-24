@@ -12,7 +12,7 @@
     "MCP_ORIGIN": "https://spirit-tracker-mcp.brennan-a53.workers.dev",
     "SITE_ORIGIN": "https://spirit.codexwilkes.com",
     // "on" adds the tools that change things (phase 3): shortlist edits, undo, name matching, saved stores and alert rules.
-    "WRITE_TOOLS": "off"
+    "WRITE_TOOLS": "on"
   },
   "kv_namespaces": [
     { "binding": "AUTH_KV", "id": "b412523876c5462bac391571617cc689" },
