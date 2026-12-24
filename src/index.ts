@@ -11,6 +11,7 @@ import { handleOauth } from './oauth';
 import { sendMailSmtp } from './smtp';
 import { buildEmailAlert } from "./email_alert";
 import { dispatchTrackerRun } from './tracker_schedule';
+import { scrapeStoresWithNewsletters } from './newsletter_trigger';
 import { handlePublicApi } from './public_api';
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
@@ -917,8 +918,11 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    // Paused until the separate newsletter mailbox exists: scrapeStoresWithNewsletters (newsletter_trigger.ts).
-    await dispatchTrackerRun(controller.scheduledTime, env);
+    const results = await Promise.allSettled([
+      dispatchTrackerRun(controller.scheduledTime, env),
+      scrapeStoresWithNewsletters(controller.scheduledTime, env),
+    ]);
+    for (const r of results) if (r.status === 'rejected') throw r.reason;
   }
 };
 
