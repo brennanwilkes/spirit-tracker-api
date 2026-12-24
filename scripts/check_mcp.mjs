@@ -292,6 +292,7 @@ try {
     const plan = await call(token, 'plan_order', { store: 'KWM', budget: 700, chosen: [chosen.id, 'gone123'] });
     const lines = [...plan.chosen.filter((c) => c.price), ...plan.suggested];
     assert.ok(plan.suggested.length > 0 && plan.total_before_tax <= 700);
+    assert.match(String(plan.left), /^\d+(\.\d{1,2})?$/);
     assert.equal(Math.round(lines.reduce((n, l) => n + l.price * 100, 0)), Math.round(plan.total_before_tax * 100));
     for (const l of lines) {
       const offers = live.find((p) => p.id === l.sku).offers.filter((o) => o.store === 'kwm');

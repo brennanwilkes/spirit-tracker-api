@@ -347,7 +347,7 @@ const planOrder: Tool = {
     return {
       store: m.header.stores[store][1],
       total_before_tax: total / 100,
-      ...(budget === null ? {} : { budget, left: budget - total / 100 }),
+      ...(budget === null ? {} : { budget, left: Math.round(budget * 100 - total) / 100 }),
       ...(chosen.length === 0 ? {} : { chosen: chosen.map((c) => (c.hit === null ? { sku: c.sku, problem: 'not in stock at this store' } : line(c.hit))) }),
       suggested: add.map(line),
       other_shortlist_bottles_here: { total: rest.length, top: rest.slice(0, 15).map((h) => ({ sku: m.skusOf(h.row)[0], name: m.nameOf(h.row), price: dollars(h.price) })) },

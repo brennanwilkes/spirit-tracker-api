@@ -44,7 +44,7 @@ export function consentPage(d: ConsentDescription, handle: string, offered: Scop
       return `<li><label><input type="checkbox" ${box}><span>${SCOPE_TEXT[s]}</span></label></li>`;
     })
     .join('');
-  const can = offered.length === 1 ? `<p style="margin:20px 0">It can see your shortlist, scores and settings, but not change them.</p>` : `<ul class="can">${boxes}</ul>`;
+  const can = offered.length === 1 ? '<div style="height:22px"></div>' : `<ul class="can">${boxes}</ul>`;
   return shell(
     `Connect ${d.clientName}`,
     `<h1>Connect ${esc(d.clientName)}?</h1><p class="muted">${maker}${goesTo}</p>
