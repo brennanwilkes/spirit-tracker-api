@@ -368,6 +368,11 @@ try {
   });
 
   await section('name matching', async () => {
+    // Shops glue the age to its unit ("35yr"); a typed "35" must still find the bottle.
+    const glued = (await call(token, 'search_bottles', { query: '12yr' })).bottles.filter((b) => /12yr/i.test(b.name)).slice(0, 5);
+    assert.ok(glued.length > 0);
+    const own = await call(token, 'match_bottles', { lines: glued.map((b) => b.name.replace(/12yr/i, '12')) });
+    own.matches.forEach((m, i) => assert.ok(m.candidates.some((c) => c.sku === glued[i].sku), m.line));
     const r = await call(token, 'match_bottles', { lines: ['Lagavulin 16', '2x Springbank 10yo (700ml) $130', 'Ardbeg Uigeadail', 'Glenfarclas 105', 'zzqqy', '???', 'Bunnahabain Stiuireadair'] });
     for (const m of r.matches) console.log(`  ${m.line} -> ${m.sure ? 'sure' : 'ask'}: ${m.candidates.map((c) => c.name).join(' | ') || 'nothing'}`);
     assert.match(r.matches[0].candidates[0].name, /lagavulin.*16/i);

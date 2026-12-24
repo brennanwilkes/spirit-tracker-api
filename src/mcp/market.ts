@@ -172,22 +172,31 @@ export class Market {
     const text = this.text;
     const at = this.textAt;
     const needles = words
-      .map((w) => ({ find: w.length === 1 || /^\d+$/.test(w) ? ` ${w} ` : w, weight: /^\d+$/.test(w) ? 2 : Math.min(w.length, 8) / 2 }))
+      .map((w) => {
+        const number = /^\d+$/.test(w);
+        return { find: number ? ` ${w}` : w.length === 1 ? ` ${w} ` : w, number, weight: number ? 2 : Math.min(w.length, 8) / 2 };
+      })
       .sort((a, b) => b.weight - a.weight || b.find.length - a.find.length);
+    // A number must stand alone or carry its unit: "35" is in "35 year" and "35yr", not in "350".
+    const next = (s: string, n: { find: string; number: boolean }, from: number): number => {
+      let p = s.indexOf(n.find, from);
+      while (n.number && p !== -1 && s[p + n.find.length] !== ' ' && s[p + n.find.length] !== 'y') p = s.indexOf(n.find, p + 1);
+      return p;
+    };
     const full = needles.reduce((n, x) => n + x.weight, 0);
     const scored = new Map<number, number>();
     // A misspelt or missing word must not hide the bottle, so the second-heaviest word gets a turn when the heaviest finds no fit.
     for (const anchor of needles.slice(0, 2)) {
       let row = 0;
-      for (let p = text.indexOf(anchor.find); p !== -1; ) {
+      for (let p = next(text, anchor, 0); p !== -1; ) {
         while (at[row + 1] <= p) row++;
         if (!scored.has(row)) {
           const line = text.slice(at[row], at[row + 1]);
           let got = 0;
-          for (const n of needles) if (line.includes(n.find)) got += n.weight;
+          for (const n of needles) if (next(line, n, 0) !== -1) got += n.weight;
           scored.set(row, got);
         }
-        p = text.indexOf(anchor.find, at[row + 1]);
+        p = next(text, anchor, at[row + 1]);
       }
       if ([...scored.values()].includes(full)) break;
     }
