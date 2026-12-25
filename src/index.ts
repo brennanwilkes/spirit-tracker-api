@@ -1,4 +1,4 @@
-import { RESOURCES, UUID_RE, JWT_TTL_SECONDS, EMAIL_VERIFY_TTL_SECONDS, PASSWORD_RESET_TTL_SECONDS } from './constants';
+import { ALLOWED_ORIGIN, RESOURCES, UUID_RE, JWT_TTL_SECONDS, EMAIL_VERIFY_TTL_SECONDS, PASSWORD_RESET_TTL_SECONDS } from './constants';
 import type { Env, EmailEventPackV1, EmailRuleV1 } from './types';
 import { handleOptions } from './cors';
 import { errorJson, json } from './http';
@@ -129,7 +129,7 @@ async function handleSignup(req: Request, env: Env): Promise<Response> {
         subject: 'Verify your email',
         text:
           `Welcome!\n\n` +
-          `Please verify your email to finish creating your account:\n\n` +
+          `To finish creating your account, open this link and enter the password you chose:\n\n` +
           `${verifyUrl.toString()}\n\n` +
           `This link expires in 24 hours.\n\n` +
           `If you didn't sign up, you can ignore this email.\n`,
@@ -155,7 +155,7 @@ async function handleLogin(req: Request, env: Env): Promise<Response> {
 
   const idx = await getEmailIndex(env, email);
   if (!idx) return errorJson(req, 401, 'Invalid email or password');
-  if (!idx.pwHash) return errorJson(req, 401, 'Use OAuth login');
+  if (!idx.pwHash) return errorJson(req, 401, 'This account has no password. Log in with Google or GitHub, or use “Forgot your password?” to set one.');
 
   // Verify password first (avoids leaking "unverified" without correct credentials)
   const ok = await verifyPassword(password, idx.pwHash, env.PASSWORD_PEPPER);
@@ -195,17 +195,19 @@ async function resendVerifyEmail(env: Env, req: Request, userId: string, email: 
       to: email,
       subject: 'Verify your email',
       text:
-        `You tried to log in, but your email isn’t verified yet.\n\n` +
-        `Verify your email to unlock your account:\n\n` +
+        `Someone tried to log in to Spirit Tracker with this address, but it isn’t verified yet.\n\n` +
+        `If that was you, open this link and enter your password to unlock your account:\n\n` +
         `${verifyUrl.toString()}\n\n` +
         `This link expires in 24 hours.\n\n` +
-        `Tip: Check your spam/junk folder.\n`,
+        `If it wasn’t you, you can ignore this email.\n`,
     }),
     STEP_MS,
     'sendMailSmtp(resend verify)'
   );
 }
 
+// Whoever signed up may not own the mailbox, so opening the link is not enough: a click, or a mail scanner's prefetch, would
+// switch on a password chosen by a stranger. Only someone with both the link and the password can verify.
 async function handleVerifyEmail(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const token = (url.searchParams.get('token') || '').trim();
@@ -226,11 +228,35 @@ async function handleVerifyEmail(req: Request, env: Env): Promise<Response> {
 
   if (typ !== 'email_verify' || !jti || !sub || !email) return errorJson(req, 400, 'Invalid token');
 
-  const stored = await takeAction(env, 'email_verify', jti);
-  if (!stored || stored !== sub) return errorJson(req, 400, 'Invalid token');
-
   const idx = await getEmailIndex(env, email);
   if (!idx || idx.userId !== sub) return errorJson(req, 400, 'Invalid token');
+
+  const loginUrl = `${ALLOWED_ORIGIN}/#/login?verified=1`;
+  if (idx.verified === true) return Response.redirect(loginUrl, 303);
+  if (idx.pwHash === undefined) throw new Error(`Unverified account ${sub} has no password`);
+
+  let wrongPassword = false;
+  if (req.method === 'POST') {
+    const password = (await req.formData()).get('password');
+    wrongPassword = typeof password !== 'string' || !(await verifyPassword(password, idx.pwHash, env.PASSWORD_PEPPER));
+  }
+
+  if (req.method === 'GET' || wrongPassword) {
+    return htmlPage(
+      wrongPassword ? 401 : 200,
+      'Verify your email',
+      `<p>${wrongPassword ? 'That password is not right. Try again.' : 'Enter the password you chose when you signed up.'}</p>
+    <form method="post">
+      <input type="password" name="password" aria-label="Password" autocomplete="current-password" required autofocus style="border:1px solid #94a3b8;border-radius:12px;padding:10px 12px;font-size:16px;">
+      <button type="submit" style="background:#0f172a;color:#ffffff;border:0;border-radius:12px;padding:10px 16px;font-size:14px;font-weight:800;cursor:pointer;">Verify</button>
+    </form>
+    <p><a href="${ALLOWED_ORIGIN}/#/forgot">Forgot your password?</a></p>
+    <p>If you didn’t sign up for Spirit Tracker, close this page.</p>`
+    );
+  }
+
+  const stored = await takeAction(env, 'email_verify', jti);
+  if (!stored || stored !== sub) return errorJson(req, 400, 'Invalid token');
 
   await putEmailIndex(env, email, { ...idx, verified: true, verifiedAt: nowIso() });
 
@@ -238,7 +264,7 @@ async function handleVerifyEmail(req: Request, env: Env): Promise<Response> {
   await putAccountResource(env, sub, 'details', { ...details, email, requiresVerify: false, verifiedAt: nowIso() });
 
   // Redirect back to SPA login with a badge param
-  return Response.redirect(`${'https://spirit.codexwilkes.com'}/#/login?verified=1`, 302);
+  return Response.redirect(loginUrl, 303);
 }
 
 async function handlePasswordResetRequest(req: Request, env: Env): Promise<Response> {
@@ -248,8 +274,8 @@ async function handlePasswordResetRequest(req: Request, env: Env): Promise<Respo
   // Always return ok to avoid enumeration
   const idx = await getEmailIndex(env, email);
 
-  // Only email/password accounts get reset links
-  if (idx?.userId && idx.pwHash) {
+  // Accounts without a password get a link too: a first sign-in with Google or GitHub removes a password that was never verified.
+  if (idx !== null) {
     const token = await issueActionToken(env, 'pw_reset', idx.userId, email, PASSWORD_RESET_TTL_SECONDS);
     const resetLink = `${'https://spirit.codexwilkes.com'}/#/reset?token=${encodeURIComponent(token)}`;
 
@@ -842,7 +868,7 @@ async function router(req: Request, env: Env): Promise<Response> {
   }
 
   if (pathname === '/verify-email') {
-    if (req.method !== 'GET') return errorJson(req, 405, 'Method not allowed');
+    if (req.method !== 'GET' && req.method !== 'POST') return errorJson(req, 405, 'Method not allowed');
     return handleVerifyEmail(req, env);
   }
 

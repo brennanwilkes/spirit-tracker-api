@@ -43,9 +43,10 @@ async function markVerifiedIfNeeded(env: Env, userId: string, email: string): Pr
   const idx = await getEmailIndex(env, email);
   if (!idx) return;
 
-  // If this email ever had a password signup pending verification, OAuth proves mailbox access.
+  // OAuth proves who owns the mailbox, not who chose the password: anyone can sign up with someone else's address and wait
+  // for them to arrive here. So the pending password is dropped, and the owner can set one with a reset.
   if (idx.verified !== true) {
-    await putEmailIndex(env, email, { ...idx, verified: true, verifiedAt: nowIso() });
+    await putEmailIndex(env, email, { ...idx, pwHash: undefined, verified: true, verifiedAt: nowIso() });
 
     const details = (await getDetails(env, userId)) ?? { public: false };
     const merged = {

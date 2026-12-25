@@ -19,6 +19,12 @@ Small hobby API:
 ### Auth
 - `POST /signup` → `{ email, password }` → `{ token, userId }`
 - `POST /login` → `{ email, password }` → `{ token, userId }`
+- `GET /verify-email?token=` (the emailed link): a page asking for the sign-up password. `POST` with the right one verifies the account.
+- `POST /password-reset/request` → `{ email }`, then `POST /password-reset/confirm` → `{ token, password }`. Also how an account made with
+  Google or GitHub gets a password.
+
+A password only starts working once its owner has shown they also own the mailbox. The first Google or GitHub sign-in on an unverified
+account removes the password, because a stranger may have chosen it.
 
 ### Account resources
 Route: `.../u/:uuid/:resource`
@@ -57,6 +63,7 @@ fault in it cannot stop logins, alert emails or the scrape clock. Design and lim
 
 - `node scripts/check_bottles_store.mjs`: the shortlist store, against a local database.
 - `node scripts/check_api_bottles.mjs`: the account routes.
+- `node scripts/check_auth.mjs`: sign-up, verification, password reset and Google/GitHub sign-in.
 - `node scripts/check_mcp.mjs <site-dir>`: sign-in and every MCP tool, against a site data build.
 
 ## D1 layout
