@@ -129,9 +129,11 @@ export function describe(ctx: Ctx, hit: Hit, mine: Map<string, Entry>): Record<s
     ...(live ? {} : { sold_out: true }),
     [live ? 'price' : 'last_price']: dollars(hit.price),
     ...(size === undefined ? {} : { size_ml: size }),
-    // Cheapest first.
-    stores: cheapest.slice(0, 4).map((k) => `${label(k)}${m.price[k] === 0 ? '' : ` $${m.price[k] / 100}`}`),
-    ...(cheapest.length > 4 ? { more_stores: cheapest.length - 4 } : {}),
+    // Cheapest first. Sold-out stores get their own key and wording: under "stores", they read as having the bottle.
+    [live ? 'stores' : 'sold_out_at']: cheapest
+      .slice(0, 4)
+      .map((k) => `${label(k)}${m.price[k] === 0 ? '' : live ? ` $${m.price[k] / 100}` : ` (last price $${m.price[k] / 100})`}`),
+    ...(cheapest.length > 4 ? { [live ? 'more_stores' : 'more_sold_out_stores']: cheapest.length - 4 } : {}),
     rarity: m.tierOf(hit.row),
     ...(drop === undefined ? {} : { price_drop: `was $${m.was[drop] / 100} at ${label(drop)} until ${dayText(m.drop[drop])}` }),
     ...marksOf(mine.get(sku)),
