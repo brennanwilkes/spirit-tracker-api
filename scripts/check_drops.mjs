@@ -19,7 +19,7 @@ registerHooks({
     return next(/^\.\.?\/[\w/]+$/.test(spec) && ctx.parentURL?.endsWith('.ts') ? `${spec}.ts` : spec, ctx);
   },
 });
-const { parseMail, NEVER_OPEN } = await import('../src/drops/mail.ts');
+const { parseMail, NEVER_OPEN, SOCIAL } = await import('../src/drops/mail.ts');
 const { linkKey } = await import('../src/drops/links.ts');
 const { watchDrops } = await import('../src/drops/watch.ts');
 
@@ -96,6 +96,7 @@ globalThis.fetch = async (url) => {
   requests++;
   const u = new URL(url);
   assert.doesNotMatch(url, NEVER_OPEN);
+  assert.doesNotMatch(url, SOCIAL);
   if (u.pathname.includes('/lookup/')) {
     const file = path.join(siteDir, 'lookup', path.basename(u.pathname));
     return fs.existsSync(file) ? new Response(fs.readFileSync(file)) : new Response(null, { status: 404 });
@@ -129,7 +130,7 @@ const live = Object.entries(craft.links).find(([, e]) => e[0] === 1)[0].replace(
 const NEW = 'https://craftcellars.ca/products/brand-new-bottle';
 const running = minute();
 await new Promise((r) => realTimeout(r, 100));
-inbox.push({ uid: 6, raw: newsletter('craftcellars', [tracked(`https://craftcellars.ca${live}?utm=1`), tracked(NEW), 'https://craftcellars.ca/collections/whisky', tracked('https://x.example/unsubscribe')]) });
+inbox.push({ uid: 6, raw: newsletter('craftcellars', [tracked(`https://craftcellars.ca${live}?utm=1`), tracked(NEW), 'https://craftcellars.ca/collections/whisky', tracked('https://x.example/unsubscribe'), tracked('https://www.instagram.com/shop/')]) });
 globalThis.announceMail();
 await running;
 let row = mailRow(6);

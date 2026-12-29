@@ -6,7 +6,7 @@ const STORE_ADDRESS = /(?<![\w.+-])spirit\+([a-z0-9]+)@codexwilkes\.com/i;
 // Opening one of these could unsubscribe the owner or confirm something.
 export const NEVER_OPEN = /unsub|opt-?out|forward-to-friend|\/profile\?|confirm|verify|activate|lost-password/i;
 const NEVER_TEXT = /unsub|opt.?out|preference|confirm|verify|activate|subscri|password|privacy|update your|browser|web ?page|forward/i;
-const SOCIAL = /^https?:\/\/([\w-]+\.)*(facebook|instagram|twitter|x|tiktok|youtube|pinterest|linkedin|google|goo|apple|mailchimp|klaviyo)\.(com|gl)(\/|$)/i;
+export const SOCIAL = /^https?:\/\/([\w-]+\.)*(facebook|instagram|twitter|x|tiktok|youtube|pinterest|linkedin|google|goo|apple|mailchimp|klaviyo)\.(com|gl)(\/|$)/i;
 
 function decode(raw: string, charset: string): string {
   const bytes = new Uint8Array(raw.length);
