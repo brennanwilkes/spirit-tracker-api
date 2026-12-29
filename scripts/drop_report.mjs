@@ -24,7 +24,7 @@ let last = '';
 for (const l of looks) {
   if (l.url !== last) console.log(`\n${l.store}  ${l.url}`);
   last = l.url;
-  const { status, available, price, title, updatedAt, publishedAt } = JSON.parse(l.look);
+  const { status, available, price, title, publishedAt } = JSON.parse(l.look);
   const stock = available === null ? 'stock unknown' : available ? 'IN STOCK' : 'gone';
-  console.log(`  ${utc(l.at)}  HTTP ${status}  ${stock}  ${price ?? ''}  ${title ?? ''}  updated ${updatedAt ?? '-'}  published ${publishedAt ?? '-'}`);
+  console.log(`  ${utc(l.at)}  HTTP ${status}  ${stock}  ${price ?? ''}  ${title ?? ''}  published ${publishedAt ?? '-'}`);
 }

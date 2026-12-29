@@ -1,7 +1,7 @@
 import type { Budget } from './links';
 
 /** What a product page says right now. available null = it does not say. */
-export type Look = { status: number; available: boolean | null; title?: string; price?: string; sku?: string; about?: string; updatedAt?: string; publishedAt?: string };
+export type Look = { status: number; available: boolean | null; title?: string; price?: string; sku?: string; about?: string; publishedAt?: string };
 
 type ShopifyProduct = { title: string; available: boolean; price: number; published_at: string; type: string; tags: string[]; description: string | null; variants: Array<{ sku: string | null }> };
 
@@ -12,7 +12,8 @@ export async function look(url: string, budget: Budget): Promise<Look> {
     const res = await budget.fetch(`${url}.js`);
     if (res.ok && /javascript|json/.test(res.headers.get('content-type') ?? '')) {
       const p = await res.json<ShopifyProduct>();
-      const out: Look = {
+      // The .json twin's updated_at is no use: it is the time of the request (measured 2026-12-29).
+      return {
         status: res.status,
         available: p.available,
         title: p.title,
@@ -21,11 +22,6 @@ export async function look(url: string, budget: Budget): Promise<Look> {
         about: `${p.type} | ${p.tags.join(', ')} | ${plain(p.description ?? '').slice(0, 300)}`,
         publishedAt: p.published_at,
       };
-      // Only the .json twin has updated_at: logged to learn what moves it, nothing decides on it.
-      const twin = await budget.fetch(`${url}.json`);
-      if (twin.ok) out.updatedAt = (await twin.json<{ product: { updated_at: string } }>()).product.updated_at;
-      else await twin.body?.cancel();
-      return out;
     }
     await res.body?.cancel();
     if (!res.ok) return { status: res.status, available: null };
