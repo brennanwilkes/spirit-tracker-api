@@ -11,6 +11,7 @@ import { handleOauth } from './oauth';
 import { sendMailSmtp } from './smtp';
 import { buildEmailAlert } from "./email_alert";
 import { dispatchTrackerRun } from './tracker_schedule';
+import { DROPS_CRON, watchDrops } from './drops/watch';
 import { scrapeStoresWithNewsletters } from './newsletter_trigger';
 import { handlePublicApi } from './public_api';
 import { signTicket } from './ticket';
@@ -927,6 +928,7 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (controller.cron === DROPS_CRON) return watchDrops(env);
     const results = await Promise.allSettled([
       dispatchTrackerRun(controller.scheduledTime, env),
       scrapeStoresWithNewsletters(controller.scheduledTime, env),
