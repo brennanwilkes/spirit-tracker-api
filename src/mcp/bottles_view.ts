@@ -89,7 +89,7 @@ export async function filterOf(ctx: Ctx, args: Args): Promise<Filter> {
   const cents = (v: number | null) => (v === null ? null : Math.round(v * 100));
   return {
     ...ANY,
-    words: query === null ? [] : queryWords(query),
+    words: query === null ? [] : queryWords(query, ctx.market.header.queryRules),
     types: types === null || types.length === 0 ? null : new Set(types),
     stores: await storesOf(ctx, args),
     minPrice: cents(args.number('min_price', 0, 1e6)),

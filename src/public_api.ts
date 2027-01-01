@@ -19,6 +19,9 @@ const DAY_MS = 86_400_000;
 
 type StoreRow = [id: string, region: string, cities: string[], favourite: boolean];
 
+/** A spelling (regex source) and the token the search text carries for it, from viz/app/search_aliases.js. */
+export type QueryRule = [pattern: string, token: string];
+
 // Written by lookupFor() in build_public_api.mjs, which documents each column.
 type Lookup = {
   generatedAt: string;
@@ -34,6 +37,7 @@ type Lookup = {
   pack: number[];
   drop: number[];
   event: number[];
+  queryRules: QueryRule[];
   text: string;
 };
 
@@ -118,14 +122,18 @@ function requireType(q: URLSearchParams): string {
   return type;
 }
 
-/** Same rules as the site's search: accents folded, every word must match, as a substring unless one letter. */
-export function queryWords(raw: string): string[] {
-  const words = raw
-    .replace(/['’`]s\b/gi, '')
+/** Same steps as searchTokens() in the site's viz/app/search_text.js: bottler spellings become one token ("g&m"), accents are
+ *  folded, single letters in a row are joined ("a.d."). Every word must match, as a substring unless one letter. */
+export function queryWords(raw: string, rules: QueryRule[]): string[] {
+  const plain = raw.replace(/['’`]s\b/gi, '');
+  const words = rules
+    .reduce((s, [pattern, token]) => s.replace(new RegExp(pattern, 'gi'), ` ${token} `), plain)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\b[a-z](?: [a-z]\b)+/g, (run) => run.replace(/ /g, ''))
+    .split(' ')
     .filter((w) => w !== '');
   if (words.length === 0) throw new BadRequest('"q" has no letters or digits');
   return words;
@@ -249,7 +257,7 @@ function findHits(lk: Lookup, q: URLSearchParams, stock: string): Hit[] {
   );
 
   const rawQ = q.get('q');
-  const words = rawQ === null ? [] : queryWords(rawQ);
+  const words = rawQ === null ? [] : queryWords(rawQ, lk.queryRules);
   const lines = words.length > 0 ? lk.text.split('\n') : [];
   const textOk = (i: number): boolean => {
     const hay = ` ${lines[i].slice(lines[i].indexOf('\t') + 1)} `;

@@ -1,7 +1,7 @@
 // Checks src/public_api.ts against a local build of the data files, with fetch() served from disk.
 // Every query's answer is compared with a plain filter over the full product files.
 //
-//   node scripts/check_public_api.mjs <site-dir>/data/api/v1        (Node 22.18+, for .ts imports)
+//   node scripts/check_public_api.mjs <site-dir>/data/api/v1 [spirit-tracker checkout]        (Node 22.18+, for .ts imports)
 //
 // Build the files in spirit-tracker with: node tools/build_public_api.mjs <site-dir> <db-dir>
 import assert from 'node:assert/strict';
@@ -12,8 +12,8 @@ import { registerHooks } from 'node:module';
 registerHooks({
   resolve: (spec, ctx, next) => next(/^\.\/\w+$/.test(spec) && ctx.parentURL?.endsWith('.ts') ? `${spec}.ts` : spec, ctx),
 });
-const dir = process.argv[2];
-if (dir === undefined) throw new Error('usage: node scripts/check_public_api.mjs <api-v1-dir>');
+const [dir, checkout = '../spirit-tracker'] = process.argv.slice(2);
+if (dir === undefined) throw new Error('usage: node scripts/check_public_api.mjs <api-v1-dir> [spirit-tracker checkout]');
 
 const disk = new Map();
 const read = (name) => {
@@ -43,7 +43,7 @@ globalThis.fetch = async (url, init = {}) => {
   });
 };
 
-const { handlePublicApi } = await import('../src/public_api.ts');
+const { handlePublicApi, queryWords } = await import('../src/public_api.ts');
 const get = async (route) => {
   fetches = 0;
   const res = await handlePublicApi(new Request(`https://api.test${route}`));
@@ -121,6 +121,29 @@ for (const type of ['gin', 'rum', 'whisky', 'untyped']) {
       }
     }
   }
+}
+
+// Spellings: read exactly as the site's search box reads them, and every way of writing a bottler finds the same bottles.
+const { searchTokens } = await import(path.resolve(checkout, 'viz/app/search_text.js'));
+const { queryRules } = JSON.parse(read('lookup/whisky.json'));
+for (const spellings of [
+  ['g&m', 'G & M', 'g and m', 'gm', 'Gordon & MacPhail', "Gordon and Macphail's"],
+  ['smos', 'S.M.O.S.', 'single malts of scotland'],
+  ['tbwc', 'boutique-y', 'boutiquey', 'That Boutique-y Whisky Company'],
+  ['scn', 'single cask nation'],
+  ['bbr', 'berry bros & rudd', 'berry brothers'],
+  ['omc', 'old malt cask'],
+  ['ad rattray', 'A.D. Rattray', 'a d rattray'],
+  ['cadenheads', "cadenhead's", 'cadenhead'],
+  ['signatory vintage', 'signatory'],
+]) {
+  const totals = [];
+  for (const q of spellings) {
+    for (const typed of [q, `${q} 12`, `macallan ${q}`]) assert.deepEqual(queryWords(typed, queryRules), searchTokens(typed), typed);
+    totals.push((await get(`/v1/products?type=whisky&q=${encodeURIComponent(q)}`)).body.total);
+  }
+  assert.ok(totals[0] > 0 && totals.every((n) => n === totals[0]), `${spellings}: ${totals}`);
+  console.log(`${spellings[0]}: ${totals[0]} whiskies, however it is written`);
 }
 
 for (const bad of [

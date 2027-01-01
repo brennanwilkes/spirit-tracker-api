@@ -1,7 +1,7 @@
 import { changeStatements, CHANGES_PER_DAY, countToday, type BottleChange } from '../bottles';
 import { getDetails, putAccountResource } from '../storage';
 import type { EmailRuleV1, Env } from '../types';
-import { queryWords } from '../public_api';
+import { queryWords, type QueryRule } from '../public_api';
 import { validateDetails } from '../validate';
 import { describe, itemLink, storeIndex, TYPES } from './bottles_view';
 import { ToolError, type Ctx, type Entry, type Tool } from './context';
@@ -20,14 +20,14 @@ const CONFIRM_MS = 10 * 60 * 1000;
 const FILLER = new Set(['whisky', 'whiskey', 'scotch', 'single', 'malt', 'the', 'and', 'of', 'year', 'years', 'old', 'yr', 'yo', 'bottle', 'distillery', 'aged', 'x']);
 
 /** "2x Springbank 15yo (700ml) $180" -> springbank, 15 */
-function lineWords(line: string): string[] {
+function lineWords(line: string, rules: QueryRule[]): string[] {
   const cleaned = line
     .replace(/\$\s*[\d,.]+/g, ' ')
     .replace(/\b\d+(\.\d+)?\s*(ml|cl|l)\b/gi, ' ')
     .replace(/^\s*\d+\s*x\s+/i, ' ')
     .replace(/(\d)\s*(yo|yr|yrs|years?|y)\b/gi, '$1 ');
   if (!/[a-z0-9]/i.test(cleaned)) return [];
-  return [...new Set(queryWords(cleaned))].filter((w) => !FILLER.has(w));
+  return [...new Set(queryWords(cleaned, rules))].filter((w) => !FILLER.has(w));
 }
 
 const matchBottles: Tool = {
@@ -53,7 +53,7 @@ const matchBottles: Tool = {
     const mine = await ctx.bottles();
     return {
       matches: lines.map((line) => {
-        const words = lineWords(line.slice(0, 200));
+        const words = lineWords(line.slice(0, 200), ctx.market.header.queryRules);
         const { fits, partial } = words.length === 0 ? { fits: [], partial: [] } : ctx.market.closest(words, FILLER);
         const show = (fits.length > 0 ? fits : partial).slice(0, 3);
         return {

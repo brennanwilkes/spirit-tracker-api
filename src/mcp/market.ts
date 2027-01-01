@@ -1,3 +1,5 @@
+import type { QueryRule } from '../public_api';
+
 // Reader for market.bin (spirit-tracker tools/lib/market_bin.mjs, which documents the layout): every tracked bottle and offer
 // as number columns. Nothing is parsed or split up front, so matching a whole shortlist stays within the Free plan's 10 ms.
 
@@ -12,6 +14,7 @@ type Header = {
   generatedAt: string;
   seed: number;
   thresholds: { stapleMax: number; rareMin: number };
+  queryRules: QueryRule[];
   stores: StoreRow[];
   files: FileRow[];
   cols: Record<string, [type: 'u8' | 'u16' | 'u32' | 'i32' | 'f32', at: number, length: number]>;

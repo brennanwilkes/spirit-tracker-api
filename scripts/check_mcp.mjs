@@ -252,6 +252,8 @@ try {
       }
       offset = r.next_offset;
     }
+    const spelt = await Promise.all(['g&m', 'Gordon and MacPhail'].map((query) => call(token, 'search_bottles', { query })));
+    assert.ok(spelt[0].total > 5 && spelt[0].total === spelt[1].total);
     await refused(token, 'search_bottles', { stores: ['kensington'] }, /Unknown store/);
     await refused(token, 'search_bottles', { colour: 'red' }, /Unknown argument/);
   });
