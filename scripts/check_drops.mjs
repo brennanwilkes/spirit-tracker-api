@@ -45,7 +45,9 @@ console.log(`mails: ${mails.length} parsed, ${noLinks} without links, slowest ${
 // ── Fake Gmail, D1 and shops ──
 const inbox = []; // { uid, raw }
 let sessions = 0;
+let gmailDown = false;
 globalThis.fakeConnect = () => {
+  if (gmailDown) return { readable: new ReadableStream({ start: (c) => c.close() }), writable: new WritableStream(), close: async () => {} };
   sessions++;
   let out;
   let idleTag = null;
@@ -80,7 +82,7 @@ globalThis.fakeConnect = () => {
 };
 
 const db = new DatabaseSync(':memory:');
-db.exec(fs.readFileSync(path.resolve(import.meta.dirname, '../migrations/0002_drops.sql'), 'utf8'));
+for (const m of ['0002_drops', '0003_drop_handoff']) db.exec(fs.readFileSync(path.resolve(import.meta.dirname, `../migrations/${m}.sql`), 'utf8'));
 const statement = (sql, args = []) => ({
   bind: (...a) => statement(sql, a),
   run: async () => { db.prepare(sql).run(...args); },
@@ -92,18 +94,39 @@ const env = { DB: { prepare: (sql) => statement(sql), batch: async (list) => { f
 let requests = 0;
 let shopDown = false;
 let inStock = false;
-globalThis.fetch = async (url) => {
+let notLive = false;
+let githubDown = false;
+const quietAsked = [];
+const quietShops = new Map();
+const started = []; // fast lane runs: { at, store, sightings, vpn }
+globalThis.fetch = async (url, init) => {
   requests++;
   const u = new URL(url);
+  if (u.hostname === 'api.github.com') {
+    assert.match(u.pathname, /fast_lane\.yaml\/dispatches$/);
+    if (githubDown) return new Response('no', { status: 500 });
+    const { inputs } = JSON.parse(init.body);
+    for (const v of Object.values(inputs)) assert.equal(typeof v, 'string');
+    started.push({ at: Date.now(), ...inputs, sightings: JSON.parse(inputs.sightings) });
+    return new Response(null, { status: 204 });
+  }
   assert.doesNotMatch(url, NEVER_OPEN);
   assert.doesNotMatch(url, SOCIAL);
+  if (u.pathname.endsWith('/stores.json')) return new Response(fs.readFileSync(path.join(siteDir, 'stores.json')));
+  if (u.pathname === '/products.json') {
+    quietAsked.push(u.hostname);
+    if (!quietShops.has(u.hostname)) return new Response('no', { status: 404 });
+    return Response.json({ products: quietShops.get(u.hostname) });
+  }
   if (u.pathname.includes('/lookup/')) {
     const file = path.join(siteDir, 'lookup', path.basename(u.pathname));
     return fs.existsSync(file) ? new Response(fs.readFileSync(file)) : new Response(null, { status: 404 });
   }
   if (u.hostname === 'track.example') return new Response(null, { status: 302, headers: { location: decodeURIComponent(u.searchParams.get('to')) } });
+  if (u.hostname === 'broken.example') return new Response(null, { status: 302, headers: { location: 'http://' } });
   if (shopDown) return new Response(null, { status: 429 });
-  if (u.pathname.endsWith('.js')) return Response.json({ title: 'Springbank 12', available: inStock, price: 18999, published_at: 'x', type: '', tags: [], description: null, variants: [{ sku: '127617' }] });
+  if (notLive && u.pathname.includes('springbank-12')) return new Response(null, { status: 404 });
+  if (u.pathname.endsWith('.js')) return Response.json({ title: 'Springbank 12', available: inStock, price: 18999, published_at: 'x', id: 8381687038144, featured_image: '//cdn.example/a.png', type: u.pathname.includes('merlot') ? 'Red Wine' : 'Whisky', tags: [], description: null, variants: [{ sku: '127617' }] });
   if (u.pathname.endsWith('.json')) return Response.json({ product: { updated_at: 'x' } });
   return new Response('<title>Page</title>');
 };
@@ -115,7 +138,7 @@ const t0 = realNow();
 let skipped = 0;
 globalThis.setTimeout = (f, ms, ...a) => realTimeout(f, ms / 100, ...a);
 Date.now = () => t0 + skipped + (realNow() - t0) * 100;
-const minute = async () => { requests = 0; await watchDrops(env); assert.ok(requests <= 44, `${requests} requests in one run`); skipped += 60_000; };
+const minute = async (ms = 60_000) => { requests = 0; await watchDrops(env); assert.ok(requests <= 44, `${requests} requests in one run`); skipped += ms; };
 const mailRow = (uid) => db.prepare('SELECT * FROM drop_mail WHERE uid = ?').get(uid);
 const tracked = (to) => `https://track.example/c?to=${encodeURIComponent(to)}`;
 const newsletter = (store, links) =>
@@ -163,9 +186,77 @@ inbox.push({ uid: 8, raw: newsletter('craftcellars', many) }, { uid: 9, raw: new
 let runs = 0;
 while (mailRow(8)?.done_at == null) { await minute(); assert.ok(++runs < 10); }
 assert.equal(JSON.parse(mailRow(8).products).length, 100);
-assert.equal(db.prepare("SELECT count(*) n FROM drop_watch WHERE url LIKE '%unknown-%'").get().n, 15);
+assert.equal(db.prepare("SELECT count(*) n FROM drop_watch WHERE url LIKE '%unknown-%'").get().n, 40);
 assert.match(mailRow(9).error, /404/);
 assert.equal(mailRow(10).store, '');
-console.log(`100-link mail: finished in ${runs} runs, 15 pages watched`);
+console.log(`100-link mail: finished in ${runs} runs, 40 pages watched`);
+
+// ── The benchmark: Springbank 12 CS at Craft Cellars, 2026-12-29 ──
+// Linked in the mail, its page a 404 for 63 more minutes, then on sale for about 3.
+const SB12 = 'https://craftcellars.ca/products/springbank-12-year-old-cask-strength-copy';
+notLive = true;
+db.exec('UPDATE drop_watch SET until_at = 0; DELETE FROM drop_scan; DELETE FROM drop_handoff');
+started.length = 0;
+inbox.push({ uid: 11, raw: newsletter('craftcellars', ['https://', 'https://broken.example/x', tracked(SB12), 'https://craftcellars.ca/products/merlot']) });
+await minute();
+assert.ok(mailRow(11).done_at !== null && mailRow(11).error === null, 'malformed links must not hold up the mail');
+const sb12 = () => db.prepare('SELECT at, look FROM drop_look WHERE url = ? ORDER BY at').all(SB12).map((r) => ({ at: r.at, ...JSON.parse(r.look) }));
+assert.deepEqual(started.map((s) => [s.store, s.sightings.length]), [['craftcellars', 0]], 'every newsletter gets one store scan');
+assert.equal(db.prepare("SELECT until_at FROM drop_watch WHERE url LIKE '%merlot'").get().until_at, 0, 'wine is not watched');
+for (let m = 0; m < 15; m++) await minute(4 * 60_000);
+assert.equal(started.length, 1);
+assert.deepEqual(sb12().map((l) => l.status), [404]);
+const live12 = Date.now();
+notLive = false;
+inStock = true;
+githubDown = true;
+await minute();
+assert.equal(started.length, 1);
+githubDown = false;
+gmailDown = true;
+await assert.rejects(minute());
+skipped += 60_000;
+gmailDown = false;
+assert.equal(started.length, 2, 'retried although GitHub refused once and Gmail is down');
+await minute();
+inStock = false;
+await minute();
+assert.equal(started.length, 2, 'one hand-off per arrival');
+const [bottle] = started[1].sightings;
+assert.deepEqual([bottle.url, bottle.price, bottle.sku, bottle.id, bottle.image], [SB12, '189.99', '127617', 8381687038144, 'https://cdn.example/a.png']);
+assert.ok(Date.parse(bottle.at) - live12 <= 120_000, 'the time it was seen, not the time it was sent');
+const seen12 = sb12();
+assert.deepEqual(seen12.map((l) => l.available), [null, true, false]);
+const wait = Math.round((seen12[1].at - live12) / 1000);
+assert.ok(wait <= 120, `seen ${wait} s after going on sale`);
+console.log(`Springbank 12 benchmark: seen in stock ${wait} s after going on sale, and its sell-out recorded`);
+const { dropStory } = await import('./lib_drop_story.mjs');
+const story = dropStory((q) => db.prepare(q).all(), 'springbank-12', 0);
+assert.match(story.verdict, /handed to the fast lane/);
+for (const part of [/mail read/, /watching/, /HTTP 404/, /IN STOCK/, /refused: .*500/, /error: .*closed/, /fast lane started/, /not in stock/]) assert.ok(story.events.some((e) => part.test(e.line)), String(part));
+console.log(story.events.slice(-9).map((e) => `  ${new Date(e.at).toISOString().slice(11, 19)}  ${e.line}`).join('\n'));
+
+for (let m = 0; m < 24; m++) await minute(5 * 60_000);
+const scans = started.slice(2);
+assert.ok(scans.length >= 7 && scans.length <= 9 && scans.every((s) => s.sightings.length === 0), `${scans.length} scans in two hours`);
+console.log(`after the drop: ${scans.length} store scans in two hours`);
+
+db.prepare('UPDATE drop_mailbox SET last_run_at = last_run_at - 600000').run();
+await minute();
+assert.match(db.prepare("SELECT detail FROM drop_log WHERE what = 'gap' ORDER BY id DESC").get().detail, /without a run/);
+
+// ── Quiet drops: finds the Shopify shops by itself, logs a new page and a restock, asks nobody else again ──
+const listed = (handle, available, type = 'Whisky') => ({ handle, title: handle, published_at: '2027-01-01T00:00:00Z', product_type: type, tags: [], variants: [{ available, price: '99.00' }] });
+quietShops.set('craftcellars.ca', [listed('a', true), listed('b', false)]);
+db.exec("DELETE FROM drop_quiet; INSERT INTO drop_quiet (store) VALUES ('craftcellars'), ('kwm'); DELETE FROM drop_log; DELETE FROM drop_scan; UPDATE drop_watch SET until_at = 0");
+quietAsked.length = 0;
+await minute();
+assert.equal(quietAsked.length, 2);
+quietShops.set('craftcellars.ca', [listed('c', false), listed('merlot', true, 'Red Wine'), listed('a', true), listed('b', true)]);
+for (let m = 0; m < 12; m++) await minute();
+assert.equal(quietAsked.filter((h) => h !== 'craftcellars.ca').length, 1, 'a shop that is not on Shopify is left alone');
+assert.ok(quietAsked.length >= 3 && quietAsked.length <= 4, 'about every 10 minutes');
+assert.deepEqual(db.prepare("SELECT what FROM drop_log WHERE what IN ('new page', 'restock') ORDER BY id").all().map((r) => r.what), ['new page', 'restock']);
+console.log('quiet drops: new page and restock logged, wine ignored');
 console.log('ok');
 process.exit(0);

@@ -28,22 +28,24 @@ export class Budget {
 
 const MAX_HOPS = 5;
 
-/** Where a mail link leads: a product page's address, or null for any other page. Shopify's mails track clicks through the shop's own domain
+/** Where a mail link leads, and whether that is a product page. Shopify's mails track clicks through the shop's own domain
  *  (/_t/c/...), so reaching the shop's domain is not enough to stop. Throws when it could not find out. */
-export async function follow(url: string, store: StoreFile, budget: Budget): Promise<string | null> {
+export async function follow(url: string, store: StoreFile, budget: Budget): Promise<{ url: string; product: boolean }> {
+  const other = () => ({ url: url.split(/[?#]/)[0].slice(0, 200), product: false });
   for (let hop = 0; hop < MAX_HOPS; hop++) {
-    if (NEVER_OPEN.test(url) || SOCIAL.test(url)) return null;
+    // A malformed link leads nowhere, so retrying it would only keep the mail open.
+    if (!URL.canParse(url) || NEVER_OPEN.test(url) || SOCIAL.test(url)) return other();
     if (store.hosts.includes(new URL(url).hostname.replace(/^www\./, ''))) {
       const key = linkKey(url);
-      if (store.links[key] !== undefined || /^\/(product|shop|liquor|spirits?|wines?|item|p)\/./.test(key)) return url.split(/[?#]/)[0];
-      if (key === '' || /^\/(collections|pages|blogs)\//.test(key)) return null;
+      if (store.links[key] !== undefined || /^\/(product|shop|liquor|spirits?|wines?|item|p)\/./.test(key)) return { url: url.split(/[?#]/)[0], product: true };
+      if (key === '' || /^\/(collections|pages|blogs)\//.test(key)) return other();
     }
     const res = await budget.fetch(url, { redirect: 'manual' });
     await res.body?.cancel();
     if (res.status === 429 || res.status >= 500) throw new Error(`HTTP ${res.status} from ${new URL(url).hostname}`);
     const to = res.headers.get('location');
-    if (to === null) return null;
+    if (to === null || !URL.canParse(to, url)) return other();
     url = new URL(to, url).href;
   }
-  return null;
+  return other();
 }

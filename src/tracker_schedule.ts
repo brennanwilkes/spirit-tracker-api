@@ -39,8 +39,12 @@ export async function dispatchTrackerRun(scheduledTimeMs: number, env: Env): Pro
 }
 
 export async function startTrackerRun(env: Env, inputs: { mode: 'big' | 'small'; vpn: string; stores?: string }): Promise<void> {
+  await dispatchWorkflow(env, 'cron_tracker.yaml', inputs);
+}
+
+export async function dispatchWorkflow(env: Env, workflow: string, inputs: Record<string, string>): Promise<void> {
   const res = await fetch(
-    'https://api.github.com/repos/brennanwilkes/spirit-tracker/actions/workflows/cron_tracker.yaml/dispatches',
+    `https://api.github.com/repos/brennanwilkes/spirit-tracker/actions/workflows/${workflow}/dispatches`,
     {
       method: 'POST',
       headers: {
@@ -54,7 +58,7 @@ export async function startTrackerRun(env: Env, inputs: { mode: 'big' | 'small';
     },
   );
   if (res.status !== 204) {
-    throw new Error(`tracker dispatch (${JSON.stringify(inputs)}) failed: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
+    throw new Error(`${workflow} dispatch (${JSON.stringify(inputs).slice(0, 300)}) failed: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
   }
-  console.log(`tracker dispatch ok: ${JSON.stringify(inputs)}`);
+  console.log(`${workflow} dispatch ok: ${JSON.stringify(inputs).slice(0, 300)}`);
 }
