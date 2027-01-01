@@ -22,6 +22,7 @@ registerHooks({
 const { parseMail, NEVER_OPEN, SOCIAL } = await import('../src/drops/mail.ts');
 const { linkKey } = await import('../src/drops/links.ts');
 const { watchDrops } = await import('../src/drops/watch.ts');
+const { kindOf } = await import('../src/drops/handoff.ts');
 
 // ── The two copies of linkKey agree on every tracked product ──
 const tracker = await import(path.resolve(import.meta.dirname, '../../spirit-tracker/tools/lib/store_links.mjs'));
@@ -192,6 +193,17 @@ assert.equal(mailRow(10).store, '');
 console.log(`100-link mail: finished in ${runs} runs, 40 pages watched`);
 
 // ── The benchmark: Springbank 12 CS at Craft Cellars, 2026-12-29 ──
+for (const [want, title, about] of [
+  ['other', 'G4 Reposado Madera Tequila', " | 750ml, Reposado, Tequila | aged in vintage Jack Daniel's whiskey barrels"],
+  ['other', 'Hennessy VS Cognac 1.75L', ' | Cognac, Hennessy, Spirits, Spirits35 | Matured in new oak barrels'],
+  ['other', 'Patron Gran Platinum', 'Tequila | Gift-boxed-spirits, weekly-flyer | an ultra-premium tequila'],
+  ['spirit', 'Springbank 12 Year Old Cask Strength 2025', ' | Campbeltown, Scotch Whisky, Single Malt | rum casks'],
+  ['spirit', 'Kilchoman Tequila Cask', ' |  | Islay single malt'],
+  ['spirit', 'Longrow Red', 'Spirits |  | finished in wine casks'],
+  ['unknown', 'Arran Amarone Wine Cask', ' |  | '],
+  ['unknown', 'Mystery Bottle', ' |  | '],
+]) assert.equal(kindOf({ status: 200, available: true, title, about }), want, title);
+
 // Linked in the mail, its page a 404 for 63 more minutes, then on sale for about 3.
 const SB12 = 'https://craftcellars.ca/products/springbank-12-year-old-cask-strength-copy';
 notLive = true;

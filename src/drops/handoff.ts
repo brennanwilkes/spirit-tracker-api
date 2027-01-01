@@ -12,14 +12,18 @@ const SCAN_SOON = 15 * MINUTE; // for two hours after a drop
 const SCAN_LATER = 60 * MINUTE; // then up to a day
 const MAX_SIGHTINGS = 20; // a dispatch may carry 65,535 characters
 
-const SPIRIT = /whisk|scotch|bourbon|\brye\b|\bmalt\b|\brh?um\b|\bgin\b|\bspirits?\b/i;
+const TRACKED = /whisk|scotch|bourbon|\brye\b|\bmalt\b|\brh?um\b|\bgin\b/i;
 const OTHER = /wine|beer|cider|champagne|prosecco|\bsake\b|vodka|tequila|mezcal|liqueur|cooler|cognac|brandy/i;
+const CASK = /cask|barrel|finish|wood/i; // "Tequila Cask" may be a whisky
 
 /** From what a shop's page says. 'unknown' is treated as a spirit wherever a mistake would lose a bottle. */
 export function kindOf(l: Look): 'spirit' | 'other' | 'unknown' {
-  const text = `${l.title ?? ''} ${l.about ?? ''}`;
-  if (SPIRIT.test(text)) return 'spirit';
-  return OTHER.test((l.about ?? '').split(' | ')[0]) ? 'other' : 'unknown';
+  const title = l.title ?? '';
+  const [type = '', tags = '', ...description] = (l.about ?? '').split(' | ');
+  if (TRACKED.test(`${title} ${type} ${tags}`) || /\bspirits?\b/i.test(type)) return 'spirit';
+  // Before the description: tequilas and cognacs mention the whiskey barrels they were aged in.
+  if (OTHER.test(type) || (OTHER.test(title) && !CASK.test(title))) return 'other';
+  return TRACKED.test(description.join(' ')) ? 'spirit' : 'unknown';
 }
 
 export const note = (env: Env, store: string, what: string, detail: string): D1PreparedStatement =>
