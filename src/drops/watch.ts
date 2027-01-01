@@ -6,6 +6,7 @@ import { withTimeout } from '../smtp';
 import type { Env } from '../types';
 import { handOff, kindOf, note, scanAfterDrop, scanOnce } from './handoff';
 import { LabelReader, type RawMail } from './imap';
+import { checkHotPages } from './hot';
 import { Budget, follow, linkKey, type StoreFile } from './links';
 import { look, type Look } from './look';
 import { parseMail } from './mail';
@@ -196,6 +197,7 @@ export async function watchDrops(env: Env): Promise<void> {
     await work(env, budget);
     worked = true;
     await checkQuietShops(env, budget).catch((e) => note(env, '', 'quiet error', String(e)).run());
+    await checkHotPages(env, budget).catch((e) => note(env, '', 'hot error', String(e)).run());
     while (Date.now() < deadline - 2000 && (await box.idle(deadline))) {
       await readNew();
       await work(env, budget);

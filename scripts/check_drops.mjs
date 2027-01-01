@@ -83,7 +83,7 @@ globalThis.fakeConnect = () => {
 };
 
 const db = new DatabaseSync(':memory:');
-for (const m of ['0002_drops', '0003_drop_handoff']) db.exec(fs.readFileSync(path.resolve(import.meta.dirname, `../migrations/${m}.sql`), 'utf8'));
+for (const m of ['0002_drops', '0003_drop_handoff', '0004_drop_hot']) db.exec(fs.readFileSync(path.resolve(import.meta.dirname, `../migrations/${m}.sql`), 'utf8'));
 const statement = (sql, args = []) => ({
   bind: (...a) => statement(sql, a),
   run: async () => { db.prepare(sql).run(...args); },
@@ -100,10 +100,17 @@ let githubDown = false;
 const quietAsked = [];
 const quietShops = new Map();
 const started = []; // fast lane runs: { at, store, sightings, vpn }
+let hotList = [];
+const sweeps = [];
+let hotLook = null;
 globalThis.fetch = async (url, init) => {
   requests++;
   const u = new URL(url);
   if (u.hostname === 'api.github.com') {
+    if (u.pathname.endsWith('/hot_pages.yaml/dispatches')) {
+      sweeps.push(JSON.parse(init.body).inputs.skip);
+      return new Response(null, { status: 204 });
+    }
     assert.match(u.pathname, /fast_lane\.yaml\/dispatches$/);
     if (githubDown) return new Response('no', { status: 500 });
     const { inputs } = JSON.parse(init.body);
@@ -119,6 +126,8 @@ globalThis.fetch = async (url, init) => {
     if (!quietShops.has(u.hostname)) return new Response('no', { status: 404 });
     return Response.json({ products: quietShops.get(u.hostname) });
   }
+  if (u.pathname.endsWith('/lookup/hot.json')) return Response.json({ pages: hotList });
+  if (hotLook !== null && u.pathname.endsWith('.js')) return hotLook(u);
   if (u.pathname.includes('/lookup/')) {
     const file = path.join(siteDir, 'lookup', path.basename(u.pathname));
     return fs.existsSync(file) ? new Response(fs.readFileSync(file)) : new Response(null, { status: 404 });
@@ -270,5 +279,45 @@ assert.equal(quietAsked.filter((h) => h !== 'craftcellars.ca').length, 1, 'a sho
 assert.ok(quietAsked.length >= 3 && quietAsked.length <= 4, 'about every 10 minutes');
 assert.deepEqual(db.prepare("SELECT what FROM drop_log WHERE what IN ('new page', 'restock') ORDER BY id").all().map((r) => r.what), ['new page', 'restock']);
 console.log('quiet drops: new page and restock logged, wine ignored');
+
+// ── Hot pages: the list comes from the site build, changes are logged, nothing is started ──
+const page = (n) => `https://craftcellars.ca/products/hot-${n}`;
+hotList = [['kwm', 'https://kwm.example/p/1', 'not on Shopify', 9], ...Array.from({ length: 120 }, (_, n) => ['craftcellars', page(n), `Hot ${n}`, 8 - n / 100])];
+const onSale = new Set();
+let refusing = false;
+const asked = [];
+hotLook = (u) => {
+  asked.push(u.pathname);
+  if (refusing) return new Response('no', { status: 429 });
+  return Response.json({ title: 'x', available: onSale.has(u.pathname.match(/hot-(\d+)/)?.[1]), price: 9900, published_at: 'x', id: 1, featured_image: null, type: 'Whisky', tags: [], description: null, variants: [{ sku: '1' }] });
+};
+const hotLog = () => db.prepare("SELECT what, detail FROM drop_log WHERE what LIKE 'hot %' ORDER BY id").all().map((l) => [l.what, l.detail.startsWith('{') ? JSON.parse(l.detail).name : l.detail]);
+const startedBefore = started.length;
+skipped += ((37 - new Date(Date.now()).getUTCMinutes() + 60) % 60) * 60_000;
+await minute();
+assert.equal(db.prepare('SELECT count(*) n FROM drop_hot').get().n, 100, 'the best 100, Shopify shops only');
+for (let m = 0; m < 12; m++) await minute();
+assert.equal(new Set(asked).size, 100, 'every page looked at');
+assert.ok(asked.length <= 140, `${asked.length} looks in 13 minutes`);
+assert.deepEqual(hotLog(), [], 'a page that is still sold out is not news');
+onSale.add('3');
+for (let m = 0; m < 12; m++) await minute();
+onSale.delete('3');
+for (let m = 0; m < 12; m++) await minute();
+assert.deepEqual(hotLog(), [['hot restock', 'Hot 3'], ['hot sold out', 'Hot 3']]);
+assert.equal(started.length, startedBefore, 'log-only');
+assert.ok(dropStory((q) => db.prepare(q).all(), 'hot-3', 0).events.some((e) => /hot restock/.test(e.line)));
+refusing = true;
+asked.length = 0;
+for (let m = 0; m < 5; m++) await minute();
+assert.ok(asked.length <= 10, 'a shop that refuses is left alone');
+assert.equal(hotLog().filter(([w]) => w === 'hot refused').length, 1);
+refusing = false;
+hotList = hotList.slice(0, 11);
+for (let m = 0; m < 65; m++) await minute();
+assert.equal(db.prepare('SELECT count(*) n FROM drop_hot').get().n, 10, 'pages leave with the list');
+assert.equal(db.prepare("SELECT count(*) n FROM drop_log WHERE what = 'hot error'").get().n, 0);
+assert.ok(sweeps.length >= 6 && sweeps.length <= 9 && sweeps.every((s) => s === 'craftcellars'), `${sweeps.length} sweeps in about two hours`);
+console.log('hot pages: list follows the site, restock and sell-out logged, refusals respected, no run started');
 console.log('ok');
 process.exit(0);

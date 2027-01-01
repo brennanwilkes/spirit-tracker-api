@@ -10,7 +10,7 @@ export function dropStory(sql, find, since) {
   const handoffs = sql(`SELECT * FROM drop_handoff WHERE seen_at > ${since} AND (lower(url) LIKE '%${text}%' OR store = '${text}') ORDER BY seen_at`);
   const mails = all('drop_mail', 'received_at').filter((m) => m.store === find || hit(m.products) || hit(m.elsewhere) || watches.some((w) => w.store === m.store));
   const stores = new Set([...mails, ...watches, ...looks, ...handoffs].map((r) => r.store));
-  const logs = all('drop_log', 'at').filter((l) => l.store === '' || stores.has(l.store));
+  const logs = all('drop_log', 'at').filter((l) => l.store === '' || stores.has(l.store) || hit(l.detail));
 
   const events = [];
   const add = (at, line) => events.push({ at, line });
