@@ -1,5 +1,6 @@
 // src/email_alert.ts
 import type { EmailEventType } from "./types";
+import { buildSummary, type StoreSale, type Summary, type Tone } from "./email_summary";
 
 export type MatchedEmailEvent = {
   eventType: EmailEventType;
@@ -8,6 +9,7 @@ export type MatchedEmailEvent = {
   skuName: string;
   skuImg: string;
 
+  storeId: string;
   storeLabel: string;
 
   marketNew: boolean;
@@ -24,6 +26,10 @@ export type MatchedEmailEvent = {
 
   // 0..1 rarity score from the pack. Renderer thresholds it locally.
   rarity?: number;
+
+  // The user's own star and score. They only rank the summary.
+  shortlisted?: boolean;
+  score?: number;
 
   // optional future field (if you emit it separately)
   priceNow?: string;
@@ -136,148 +142,29 @@ function groupTitle(t: EmailEventType): string {
   return String(t);
 }
 
-/* ---------- Summary blurb (one flowing paragraph) ---------- */
+/* ---------- Summary ---------- */
 
-function getBrandHeuristic(name: string): string {
-  const s = String(name || "").trim();
-  if (!s) return "";
-  const words = s
-    .split(/\s+/)
-    .map((w) => w.trim())
-    .filter(Boolean);
+const TONE_COLOR: Record<Tone, string> = {
+  rare: "#7e22ce",
+  sale: "rgba(42,120,70,1)",
+  new: "rgba(20,90,150,1)",
+  out: "rgba(150,40,40,1)",
+};
 
-  const stop = new Set([
-    "single",
-    "malt",
-    "whisky",
-    "whiskey",
-    "bourbon",
-    "rye",
-    "cask",
-    "reserve",
-    "edition",
-    "batch",
-    "bottle",
-    "proof",
-    "year",
-    "years",
-    "yr",
-    "yo",
-    "ml",
-  ]);
-
-  const out: string[] = [];
-  for (const w of words) {
-    if (/\d/.test(w)) break;
-    const lw = w.toLowerCase();
-    if (stop.has(lw) && out.length >= 1) break;
-    out.push(w);
-    if (out.length >= 3) break;
-  }
-  return out.join(" ").trim();
-}
-
-function joinHumanList(xs: string[]): string {
-  const arr = xs.map((x) => String(x).trim()).filter(Boolean);
-  if (!arr.length) return "";
-  if (arr.length === 1) return arr[0];
-  if (arr.length === 2) return `${arr[0]} and ${arr[1]}`;
-  return `${arr.slice(0, -1).join(", ")}, and ${arr[arr.length - 1]}`;
-}
-
-function buildSummaryParagraph(events: MatchedEmailEvent[], total: number): { html: string; text: string } {
-  const evs = Array.isArray(events) ? events : [];
-
-  // Best deal heuristic: prefer highest % then $.
-  let bestDeal: MatchedEmailEvent | null = null;
-  let bestPct = -1;
-  let bestAbs = -1;
-
-  const storeNew = new Map<string, number>();
-  const storeReturn = new Map<string, number>();
-  const brands = new Map<string, number>();
-
-  for (const ev of evs) {
-    // stores
-    const store = String(ev.storeLabel || "").trim();
-    if (store) {
-      if (ev.eventType === "GLOBAL_NEW") storeNew.set(store, (storeNew.get(store) || 0) + 1);
-      if (ev.eventType === "GLOBAL_RETURN") storeReturn.set(store, (storeReturn.get(store) || 0) + 1);
-    }
-
-    // brands
-    const b = getBrandHeuristic(String(ev.skuName || ""));
-    if (b) brands.set(b, (brands.get(b) || 0) + 1);
-
-    // best deal
-    if (ev.eventType === "PRICE_DROP") {
-      const pct = typeof ev.dropPct === "number" && Number.isFinite(ev.dropPct) ? Math.abs(ev.dropPct) : -1;
-      const abs = typeof ev.dropAbs === "number" && Number.isFinite(ev.dropAbs) ? ev.dropAbs : -1;
-      const better = pct > bestPct || (pct === bestPct && abs > bestAbs);
-      if (better) {
-        bestDeal = ev;
-        bestPct = pct;
-        bestAbs = abs;
-      }
-    }
-  }
-
-  const topStores = (m: Map<string, number>, n: number) =>
-    Array.from(m.entries())
-      .map(([k, v]) => ({ k, v }))
-      .sort((a, b) => b.v - a.v || a.k.localeCompare(b.k))
-      .slice(0, n);
-
-  const newStores = topStores(storeNew, 3).map((x) => x.k);
-  const returnStores = topStores(storeReturn, 3).map((x) => x.k);
-  const topBrands = Array.from(brands.entries())
-    .map(([k, v]) => ({ k, v }))
-    .sort((a, b) => b.v - a.v || a.k.localeCompare(b.k))
-    .slice(0, 3)
-    .map((x) => x.k);
-
-  const sentences: string[] = [];
-
-  if (total > 10) {
-    sentences.push(`Here’s a quick skim before you dive in.`);
-    if (bestDeal) {
-      const name = bestDeal.skuName || `(SKU ${displaySku(bestDeal.sku)})`;
-      const store = String(bestDeal.storeLabel || "").trim();
-      const oldP = String(bestDeal.oldPrice || "").trim();
-      const newP = String(bestDeal.newPrice || "").trim();
-      const saveAbs = fmtSaveAbsWhole(bestDeal.dropAbs);
-      const savePct = fmtPctWhole(bestDeal.dropPct);
-      const save = [saveAbs, savePct ? `(${savePct})` : ""].filter(Boolean).join(" ");
-      const priceBit =
-        oldP && newP ? `${oldP} → ${newP}` : newP ? `now ${newP}` : "";
-      const storeBit = store ? ` at ${store}` : "";
-      const bestBit = bestDeal.isCheapestNow ? ` — and it’s the best price right now.` : ".";
-      const core = `The best-looking deal is ${name}${storeBit}${priceBit ? ` (${priceBit})` : ""}${save ? `, saving ${save}` : ""}`;
-      sentences.push(core + bestBit);
-    }
-    if (newStores.length) {
-      sentences.push(`New bottles showed up at ${joinHumanList(newStores)}.`);
-    }
-    if (returnStores.length) {
-      sentences.push(`A few things also came back in stock at ${joinHumanList(returnStores)}.`);
-    }
-    if (topBrands.length) {
-      sentences.push(`Notables in this batch include ${joinHumanList(topBrands)}.`);
-    }
-    sentences.push(`Tap any bottle to open it, and scroll to the bottom for the full report.`);
-  } else {
-    sentences.push(`Tap any bottle to open it, and scroll to the bottom for the full report.`);
-  }
-
-  const paragraph = sentences.join(" ").replace(/\s+/g, " ").trim();
-
-  const html = `
-<div style="margin:0 0 12px;font-size:13px;color:#475569;line-height:1.6;">
-  ${escHtml(paragraph)}
-</div>
-  `.trim();
-
-  return { html, text: paragraph };
+function renderSummaryHtml({ lines, counts }: Summary): string {
+  if (!counts) return "";
+  const rows = lines
+    .map((l) =>
+      `
+<a href="${escHtml(itemUrl(l.sku))}" style="display:block;text-decoration:none;color:#0f172a;padding:0 0 12px;">
+  <span style="display:block;font-size:12px;line-height:1.3;font-weight:800;color:${TONE_COLOR[l.tone]};">${escHtml(l.label)}</span>
+  <span style="display:block;font-size:15px;line-height:1.3;font-weight:800;color:#0f172a;">${escHtml(l.name)}</span>
+  <span style="display:block;font-size:13px;line-height:1.4;color:#475569;">${escHtml(l.detail)}</span>
+</a>
+      `.trim(),
+    )
+    .join("");
+  return `<div style="margin:0 4px 16px;">${rows}<div style="font-size:12px;line-height:1.4;color:#64748b;">${escHtml(counts)}</div></div>`;
 }
 
 /* ---------- Price rendering ---------- */
@@ -480,24 +367,16 @@ function renderEventCard(ev: MatchedEmailEvent, thresholds: RarityThresholds): s
 
 export function buildEmailAlert(
   job: EmailAlertJob,
-  meta?: { commitSha?: string; rarityThresholds?: RarityThresholds },
+  meta: { commitSha?: string; rarityThresholds?: RarityThresholds; sales: Map<string, StoreSale> },
 ): { subject: string; text: string; html: string } {
-  const thresholds: RarityThresholds = meta?.rarityThresholds ?? {
+  const thresholds: RarityThresholds = meta.rarityThresholds ?? {
     stapleMax: RARITY_STAPLE_MAX_FALLBACK,
     rareMin: RARITY_RARE_MIN_FALLBACK,
   };
   const total = Array.isArray(job.events) ? job.events.length : 0;
   const s = total === 1 ? "" : "s";
-  // Subject must vary per day so threading in clients like Gmail / Apple Mail
-  // doesn't collapse every daily digest into one rolling conversation.
-  const today = new Date();
-  const dateLabel = today.toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    timeZone: "America/Los_Angeles",
-  });
-  const subject = `Spirit Tracker — ${dateLabel} — ${total} update${s}`;
+  const summary = buildSummary(job.events, thresholds.rareMin, meta.sales);
+  const { subject } = summary;
 
   const order: EmailEventType[] = ["PRICE_DROP", "GLOBAL_NEW", "GLOBAL_RETURN", "OUT_OF_STOCK"];
   const groups = new Map<EmailEventType, MatchedEmailEvent[]>();
@@ -508,19 +387,17 @@ export function buildEmailAlert(
     groups.get(t)!.push(ev);
   }
 
-  const shaFull = String(meta?.commitSha || "").trim();
+  const shaFull = String(meta.commitSha || "").trim();
   const shaShort = shaFull ? shaFull.slice(0, 12) : "unknown";
   const reportHref = shaFull ? commitUrl(shaFull) : REPO;
-
-  const blurb = buildSummaryParagraph(job.events || [], total);
 
   // text (keep it useful but not spammy)
   const lines: string[] = [];
   lines.push(`Spirit Tracker`);
   lines.push(`${total} update${s}`);
   lines.push("");
-  lines.push(blurb.text);
-  lines.push("");
+  for (const l of summary.lines) lines.push(`${l.label}: ${l.name} | ${l.detail}`);
+  if (summary.counts) lines.push(summary.counts, "");
 
   for (const t of order) {
     const arr = groups.get(t) || [];
@@ -614,7 +491,7 @@ export function buildEmailAlert(
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;">
             <tr>
               <td>
-                ${blurb.html}
+                ${renderSummaryHtml(summary)}
                 ${sections}
                 ${footerHtml}
                 <div style="margin-top:16px;color:#94a3b8;font-size:11px;line-height:1.5;">

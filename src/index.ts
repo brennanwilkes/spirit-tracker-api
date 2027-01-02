@@ -10,12 +10,13 @@ import { readJson, validateDetails, validateEmailOnly, validateEmailPassword, va
 import { handleOauth } from './oauth';
 import { sendMailSmtp } from './smtp';
 import { buildEmailAlert } from "./email_alert";
+import { storeSales } from "./email_summary";
 import { dispatchTrackerRun } from './tracker_schedule';
 import { DROPS_CRON, watchDrops } from './drops/watch';
 import { scrapeStoresWithNewsletters } from './newsletter_trigger';
 import { handlePublicApi } from './public_api';
 import { signTicket } from './ticket';
-import { applyChanges, asLists, markNewAccount, readBottles, replaceList, TooManyChanges } from './bottles';
+import { applyChanges, asLists, markNewAccount, readBottles, replaceList, TooManyChanges, type Bottle } from './bottles';
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   let t: any;
@@ -360,6 +361,9 @@ type MatchedEmailEvent = {
 
   rarity?: number;
 
+  shortlisted?: boolean;
+  score?: number;
+
   matchedRuleIds: string[];
 };
 
@@ -553,6 +557,7 @@ async function handleEmailPack(req: Request, env: Env): Promise<Response> {
 
   const body = await readJson<any>(req);
   const pack = validateEmailEventPackV1(body);
+  const sales = storeSales(pack);
 
   const jobs: Array<{
     userId: string;
@@ -598,10 +603,12 @@ async function handleEmailPack(req: Request, env: Env): Promise<Response> {
 
       const needsShortlist = rules.some((r: any) => r.scope === "shortlist");
       const favs = new Set<string>();
+      let bottles: Bottle[] | null = null;
       if (needsShortlist) {
         // One unreadable list must not stop everyone else's alerts.
         try {
-          for (const b of await readBottles(env, userId)) if (b.favourite) favs.add(b.sku);
+          bottles = await readBottles(env, userId);
+          for (const b of bottles) if (b.favourite) favs.add(b.sku);
         } catch (e: any) {
           failures.push({ uuid: userId, error: `shortlist: ${e?.message}` });
           continue;
@@ -620,6 +627,26 @@ async function handleEmailPack(req: Request, env: Env): Promise<Response> {
       if (!matched.length) continue;
 
       matchedAccounts++;
+
+      // Stars and scores only rank the summary here, so the alert still goes out without them.
+      if (bottles === null) {
+        try {
+          bottles = await readBottles(env, userId);
+        } catch (e: any) {
+          failures.push({ uuid: userId, error: `summary ranking: ${e?.message}` });
+        }
+      }
+      if (bottles !== null) {
+        const mine = new Map(bottles.map((b) => [b.sku, b]));
+        for (const m of matched) {
+          for (const sku of new Set([m.sku, ...pack.skus[m.sku].members])) {
+            const b = mine.get(sku);
+            if (b === undefined) continue;
+            if (b.favourite) m.shortlisted = true;
+            if (b.score !== null) m.score = b.score;
+          }
+        }
+      }
 
       jobs.push({
         userId,
@@ -667,7 +694,7 @@ async function handleEmailPack(req: Request, env: Env): Promise<Response> {
           events: job.events,
           unsubUrl: unsubUrl.toString(),
         },
-        { commitSha, rarityThresholds },
+        { commitSha, rarityThresholds, sales },
       );
 
       await withTimeout(
