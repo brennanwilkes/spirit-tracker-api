@@ -22,7 +22,7 @@ export function kindOf(l: Look): 'spirit' | 'other' | 'unknown' {
   const [type = '', tags = '', ...description] = (l.about ?? '').split(' | ');
   if (TRACKED.test(`${title} ${type} ${tags}`) || /\bspirits?\b/i.test(type)) return 'spirit';
   // Before the description: tequilas and cognacs mention the whiskey barrels they were aged in.
-  if (OTHER.test(type) || (OTHER.test(title) && !CASK.test(title))) return 'other';
+  if (OTHER.test(type) || (OTHER.test(`${title} ${tags}`) && !CASK.test(`${title} ${tags}`))) return 'other';
   return TRACKED.test(description.join(' ')) ? 'spirit' : 'unknown';
 }
 
@@ -35,6 +35,14 @@ export const scanOnce = (env: Env, store: string): D1PreparedStatement =>
 /** drop_at keeps the scans going for a day. */
 export const scanAfterDrop = (env: Env, store: string, next: number): D1PreparedStatement =>
   env.DB.prepare('INSERT INTO drop_scan (store, next_at, drop_at) VALUES (?1, ?2, ?3) ON CONFLICT (store) DO UPDATE SET next_at = min(next_at, ?2), drop_at = ?3').bind(store, next, Date.now());
+
+/** A bottle seen in stock, for the fast lane. Without a price only the store scan can save it. */
+export function seenInStock(env: Env, store: string, url: string, l: Look): D1PreparedStatement {
+  const { title, price, sku, about, id, image } = l;
+  const at = Date.now();
+  const sighting = price === undefined ? null : JSON.stringify({ url, title, price, sku, id, image, about, at: new Date(at).toISOString() });
+  return env.DB.prepare('INSERT INTO drop_handoff (store, url, seen_at, sighting) VALUES (?, ?, ?, ?)').bind(store, url, at, sighting);
+}
 
 /** Shops that refuse Cloudflare's addresses also refuse GitHub's, so those go through the VPN. A wrong guess costs one retry: the workflow tries the other way. */
 async function needsVpn(env: Env, store: string): Promise<boolean> {

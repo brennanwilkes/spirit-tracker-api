@@ -22,7 +22,7 @@ export class Budget {
   async fetch(url: string, init: RequestInit = {}): Promise<Response> {
     if (this.left <= 0) throw new Error('request budget spent');
     this.left--;
-    return fetch(url, { ...init, signal: AbortSignal.timeout(8000), headers: { 'user-agent': USER_AGENT } });
+    return fetch(url, { ...init, signal: AbortSignal.timeout(8000), headers: { 'user-agent': USER_AGENT, ...init.headers } });
   }
 }
 

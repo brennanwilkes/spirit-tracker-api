@@ -83,7 +83,7 @@ globalThis.fakeConnect = () => {
 };
 
 const db = new DatabaseSync(':memory:');
-for (const m of ['0002_drops', '0003_drop_handoff', '0004_drop_hot']) db.exec(fs.readFileSync(path.resolve(import.meta.dirname, `../migrations/${m}.sql`), 'utf8'));
+for (const m of ['0002_drops', '0003_drop_handoff', '0004_drop_hot', '0005_drop_changed']) db.exec(fs.readFileSync(path.resolve(import.meta.dirname, `../migrations/${m}.sql`), 'utf8'));
 const statement = (sql, args = []) => ({
   bind: (...a) => statement(sql, a),
   run: async () => { db.prepare(sql).run(...args); },
@@ -100,9 +100,8 @@ let githubDown = false;
 const quietAsked = [];
 const quietShops = new Map();
 const started = []; // fast lane runs: { at, store, sightings, vpn }
-let hotList = [];
 const sweeps = [];
-let hotLook = null;
+let quietLook = null;
 globalThis.fetch = async (url, init) => {
   requests++;
   const u = new URL(url);
@@ -120,14 +119,25 @@ globalThis.fetch = async (url, init) => {
   }
   assert.doesNotMatch(url, NEVER_OPEN);
   assert.doesNotMatch(url, SOCIAL);
+  if (u.pathname.endsWith('/stores.json') && quietLook !== null) return Response.json({ stores: [] }); // 110 stores to probe would hold up the one tested
   if (u.pathname.endsWith('/stores.json')) return new Response(fs.readFileSync(path.join(siteDir, 'stores.json')));
   if (u.pathname === '/products.json') {
     quietAsked.push(u.hostname);
     if (!quietShops.has(u.hostname)) return new Response('no', { status: 404 });
-    return Response.json({ products: quietShops.get(u.hostname) });
+    const res = Response.json({ products: [] });
+    Object.defineProperty(res, 'url', { value: `https://www.${u.hostname}/products.json` });
+    return res;
   }
-  if (u.pathname.endsWith('/lookup/hot.json')) return Response.json({ pages: hotList });
-  if (hotLook !== null && u.pathname.endsWith('.js')) return hotLook(u);
+  if (u.pathname.endsWith('/graphql.json')) {
+    assert.equal(init.headers['content-type'], 'application/json');
+    assert.ok(u.hostname.startsWith('www.'), 'a redirect would turn the POST into a GET');
+    quietAsked.push('query');
+    const shop = quietShops.get(u.hostname.slice(4));
+    if (shop === 'refuses') return new Response('no', { status: 429 });
+    const count = Number(JSON.parse(init.body).query.match(/first: (\d+)/)[1]);
+    return Response.json({ data: { products: { nodes: [...shop].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, count) } } });
+  }
+  if (quietLook !== null && u.pathname.endsWith('.js')) return quietLook(u);
   if (u.pathname.includes('/lookup/')) {
     const file = path.join(siteDir, 'lookup', path.basename(u.pathname));
     return fs.existsSync(file) ? new Response(fs.readFileSync(file)) : new Response(null, { status: 404 });
@@ -266,58 +276,86 @@ db.prepare('UPDATE drop_mailbox SET last_run_at = last_run_at - 600000').run();
 await minute();
 assert.match(db.prepare("SELECT detail FROM drop_log WHERE what = 'gap' ORDER BY id DESC").get().detail, /without a run/);
 
-// ── Quiet drops: finds the Shopify shops by itself, logs a new page and a restock, asks nobody else again ──
-const listed = (handle, available, type = 'Whisky') => ({ handle, title: handle, published_at: '2027-01-01T00:00:00Z', product_type: type, tags: [], variants: [{ available, price: '99.00' }] });
-quietShops.set('craftcellars.ca', [listed('a', true), listed('b', false)]);
+// ── Quiet drops: one question per shop, "what changed"; only bottles that our data does not have in stock start the fast lane ──
+const site = (n) => JSON.parse(fs.readFileSync(path.join(siteDir, 'lookup', 'store-craftcellars.json'))).links[n];
+const allLinks = Object.entries(JSON.parse(fs.readFileSync(path.join(siteDir, 'lookup', 'store-craftcellars.json'))).links).filter(([k]) => k.startsWith('/product/'));
+const handleOf = (state) => allLinks.find(([, e]) => e[0] === state)[0].slice('/product/'.length);
+const [onShelf, gone] = [handleOf(1), handleOf(0)];
+assert.ok(site(`/product/${onShelf}`)[0] === 1 && site(`/product/${gone}`)[0] === 0);
+const shop = [];
+const change = (handle, availableForSale, more = {}) => {
+  const i = shop.findIndex((p) => p.handle === handle);
+  if (i >= 0) shop.splice(i, 1);
+  shop.push({ handle, title: handle, productType: '129948', availableForSale, updatedAt: new Date(Date.now()).toISOString(), publishedAt: '2025-01-01T00:00:00Z', ...more });
+};
+const looked = [];
+quietLook = (u) => {
+  const handle = u.pathname.split('/').pop().replace('.js', '');
+  looked.push(handle);
+  const p = shop.find((x) => x.handle === handle);
+  return Response.json({ title: p.title, available: p.availableForSale, price: 9900, published_at: 'x', id: 7, featured_image: null, type: p.productType, tags: [/wine|tignanello/.test(handle) ? 'Red Wine' : 'Scotch Whisky'], description: null, variants: [{ sku: '55' }] });
+};
+const quietLog = () => db.prepare("SELECT what FROM drop_log WHERE what IN ('new page', 'new bottle', 'restock', 'quiet start', 'quiet error', 'quiet overflow') ORDER BY id").all().map((r) => r.what);
+const minutes = async (n, each = 1) => { for (let m = 0; m < n; m++) await minute(each * 60_000); };
+quietShops.set('craftcellars.ca', shop);
+change(onShelf, true);
+skipped += ((10 - new Date(Date.now()).getUTCMinutes() + 60) % 60) * 60_000; // at :07 it looks for new stores
 db.exec("DELETE FROM drop_quiet; INSERT INTO drop_quiet (store) VALUES ('craftcellars'), ('kwm'); DELETE FROM drop_log; DELETE FROM drop_scan; UPDATE drop_watch SET until_at = 0");
 quietAsked.length = 0;
-await minute();
-assert.equal(quietAsked.length, 2);
-quietShops.set('craftcellars.ca', [listed('c', false), listed('merlot', true, 'Red Wine'), listed('a', true), listed('b', true)]);
-for (let m = 0; m < 12; m++) await minute();
-assert.equal(quietAsked.filter((h) => h !== 'craftcellars.ca').length, 1, 'a shop that is not on Shopify is left alone');
-assert.ok(quietAsked.length >= 3 && quietAsked.length <= 4, 'about every 10 minutes');
-assert.deepEqual(db.prepare("SELECT what FROM drop_log WHERE what IN ('new page', 'restock') ORDER BY id").all().map((r) => r.what), ['new page', 'restock']);
-console.log('quiet drops: new page and restock logged, wine ignored');
+const beforeQuiet = started.length;
+await minutes(3);
+assert.equal(started.length, beforeQuiet, 'the first answer is where it starts from');
+assert.equal(quietAsked.filter((h) => h === 'query').length, 1);
+assert.equal(quietAsked.length, 3, 'each store is probed once');
+change(onShelf, true); // an ordinary sale
+change('tignanello-2022', true);
+change(gone, true);
+change('springbank-99', true, { publishedAt: new Date(Date.now()).toISOString() });
+await minutes(3, 4);
+assert.deepEqual(looked.sort(), ['springbank-99', gone, 'tignanello-2022'].sort(), 'an ordinary sale costs no extra request');
+assert.deepEqual(started.slice(beforeQuiet).flatMap((r) => r.sightings.map((x) => [x.url, x.price, x.sku])).sort(), [[`https://www.craftcellars.ca/products/${gone}`, '99.00', '55'], ['https://www.craftcellars.ca/products/springbank-99', '99.00', '55']].sort());
+assert.equal(started.length, beforeQuiet + 1, 'both in one run');
+assert.deepEqual(quietLog().sort(), ['new bottle', 'quiet start', 'restock']);
+looked.length = 0;
+change('tignanello-2022', true);
+change(gone, true);
+await minutes(3, 4);
+assert.deepEqual(looked, [], 'neither the wine nor the bottle just handed over is looked at again');
+assert.equal(started.length, beforeQuiet + 1);
 
-// ── Hot pages: the list comes from the site build, changes are logged, nothing is started ──
-const page = (n) => `https://craftcellars.ca/products/hot-${n}`;
-hotList = [['kwm', 'https://kwm.example/p/1', 'not on Shopify', 9], ...Array.from({ length: 120 }, (_, n) => ['craftcellars', page(n), `Hot ${n}`, 8 - n / 100])];
-const onSale = new Set();
-let refusing = false;
-const asked = [];
-hotLook = (u) => {
-  asked.push(u.pathname);
-  if (refusing) return new Response('no', { status: 429 });
-  return Response.json({ title: 'x', available: onSale.has(u.pathname.match(/hot-(\d+)/)?.[1]), price: 9900, published_at: 'x', id: 1, featured_image: null, type: 'Whisky', tags: [], description: null, variants: [{ sku: '1' }] });
-};
-const hotLog = () => db.prepare("SELECT what, detail FROM drop_log WHERE what LIKE 'hot %' ORDER BY id").all().map((l) => [l.what, l.detail.startsWith('{') ? JSON.parse(l.detail).name : l.detail]);
-const startedBefore = started.length;
-skipped += ((37 - new Date(Date.now()).getUTCMinutes() + 60) % 60) * 60_000;
-await minute();
-assert.equal(db.prepare('SELECT count(*) n FROM drop_hot').get().n, 100, 'the best 100, Shopify shops only');
-for (let m = 0; m < 12; m++) await minute();
-assert.equal(new Set(asked).size, 100, 'every page looked at');
-assert.ok(asked.length <= 140, `${asked.length} looks in 13 minutes`);
-assert.deepEqual(hotLog(), [], 'a page that is still sold out is not news');
-onSale.add('3');
-for (let m = 0; m < 12; m++) await minute();
-onSale.delete('3');
-for (let m = 0; m < 12; m++) await minute();
-assert.deepEqual(hotLog(), [['hot restock', 'Hot 3'], ['hot sold out', 'Hot 3']]);
-assert.equal(started.length, startedBefore, 'log-only');
-assert.ok(dropStory((q) => db.prepare(q).all(), 'hot-3', 0).events.some((e) => /hot restock/.test(e.line)));
-refusing = true;
-asked.length = 0;
-for (let m = 0; m < 5; m++) await minute();
-assert.ok(asked.length <= 10, 'a shop that refuses is left alone');
-assert.equal(hotLog().filter(([w]) => w === 'hot refused').length, 1);
-refusing = false;
-hotList = hotList.slice(0, 11);
-for (let m = 0; m < 65; m++) await minute();
-assert.equal(db.prepare('SELECT count(*) n FROM drop_hot').get().n, 10, 'pages leave with the list');
-assert.equal(db.prepare("SELECT count(*) n FROM drop_log WHERE what = 'hot error'").get().n, 0);
-assert.ok(sweeps.length >= 6 && sweeps.length <= 9 && sweeps.every((s) => s === 'craftcellars'), `${sweeps.length} sweeps in about two hours`);
-console.log('hot pages: list follows the site, restock and sell-out logged, refusals respected, no run started');
+looked.length = 0;
+await minutes(13, 5);
+change('springbank-99', true);
+await minutes(3, 4);
+change('springbank-99', true);
+await minutes(3, 4);
+assert.deepEqual([looked, started.length], [[], beforeQuiet + 1], 'what the scraper does not keep is passed on once');
+
+change('hazelburn-99', false, { publishedAt: new Date(Date.now()).toISOString() });
+await minutes(3, 4);
+assert.equal(started.length, beforeQuiet + 1);
+assert.equal(quietLog().at(-1), 'new page');
+change('hazelburn-99', true, { publishedAt: new Date(Date.now()).toISOString() });
+await minutes(2);
+assert.deepEqual(started.slice(beforeQuiet + 1).flatMap((r) => r.sightings.map((x) => x.url)), ['https://www.craftcellars.ca/products/hazelburn-99'], 'handed over the minute it goes on sale');
+assert.ok(dropStory((q) => db.prepare(q).all(), 'hazelburn-99', 0).events.some((e) => /new page/.test(e.line)));
+db.exec('DELETE FROM drop_scan; UPDATE drop_watch SET until_at = 0');
+console.log('quiet drops: restock, new bottle and page before its drop all start the fast lane; sales and wine do not');
+
+const before = started.length;
+for (let n = 0; n < 120; n++) change(`wine-${n}`, false);
+change('wine-0', false);
+for (const n of [1, 2, 3, 4, 5, 6, 7]) change(`bulk-${n}`, true);
+for (let n = 20; n < 120; n++) change(`wine-${n}`, false);
+await minutes(8, 5);
+assert.deepEqual(started.slice(before).flatMap((r) => r.sightings.map((x) => x.url.split('/').pop())).sort(), [1, 2, 3, 4, 5, 6, 7].map((n) => `bulk-${n}`), 'found under a bulk update, 5 looks at a time');
+quietAsked.length = 0;
+quietShops.set('craftcellars.ca', 'refuses');
+await minutes(60);
+assert.equal(quietAsked.filter((h) => h === 'query').length, 1, 'a shop that refuses is left alone for two hours');
+assert.equal(quietLog().at(-1), 'quiet error');
+assert.ok(sweeps.length >= 3 && sweeps.every((s) => s === 'craftcellars'), `${sweeps.length} sweeps`);
+assert.equal(db.prepare("SELECT count(*) n FROM drop_log WHERE what = 'sweep error'").get().n, 0);
+console.log('quiet drops: bulk updates read in full, refusals respected, the other shops swept');
 console.log('ok');
 process.exit(0);

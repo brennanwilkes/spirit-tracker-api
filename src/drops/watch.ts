@@ -1,16 +1,16 @@
 // The drop watcher: reads store newsletters as they arrive, follows their links, and watches every linked bottle that the store did not have in stock.
+// Between newsletters it looks for quiet drops: new bottles and restocks (quiet.ts).
 // A bottle that comes in stock is handed to spirit-tracker's fast lane (handoff.ts). Everything seen is kept in D1: scripts/drop_report.mjs lists it,
 // scripts/why_missed.mjs tells the story of one bottle. Design: spirit-tracker docs/handoffs/email-triggered-scrapes.md.
 import { ALLOWED_ORIGIN } from '../constants';
 import { withTimeout } from '../smtp';
 import type { Env } from '../types';
-import { handOff, kindOf, note, scanAfterDrop, scanOnce } from './handoff';
+import { handOff, kindOf, note, scanAfterDrop, scanOnce, seenInStock } from './handoff';
 import { LabelReader, type RawMail } from './imap';
-import { checkHotPages } from './hot';
 import { Budget, follow, linkKey, type StoreFile } from './links';
 import { look, type Look } from './look';
 import { parseMail } from './mail';
-import { checkQuietShops } from './quiet';
+import { checkQuietShops, sweepOtherShops } from './quiet';
 
 type MailRow = { uid_validity: number; uid: number; store: string; pending: string; products: string; elsewhere: string; stalls: number };
 type WatchRow = { store: string; url: string; last: string; known: number; in_stock: number };
@@ -25,7 +25,7 @@ const REQUESTS = 44; // of the free plan's 50
 const HANDOFF_REQUESTS = 4; // kept back from the looks
 const LOOK_REQUESTS = 2;
 const MAX_WATCHED_PER_MAIL = 40; // wine is dropped again after its first look
-const WATCH_MS = 6 * 3600_000;
+export const WATCH_MS = 6 * 3600_000;
 const REFUSED_WAIT_MS = 5 * 60_000;
 const MAX_STALLS = 5;
 const MAX_GAP_MS = 150_000;
@@ -140,10 +140,8 @@ async function lookAtWatched(env: Env, budget: Budget): Promise<void> {
     statements.push(env.DB.prepare('UPDATE drop_watch SET checked_at = ?, retry_at = ?, last = ?, in_stock = ?, until_at = CASE WHEN ? THEN 0 ELSE until_at END WHERE store = ? AND url = ?')
       .bind(now, refused ? now + REFUSED_WAIT_MS : 0, seen, inStock, kind === 'other' ? 1 : 0, row.store, row.url));
     if (l !== null && inStock === 1 && row.in_stock === 0 && kind !== 'other') {
-      const { title, price, sku, about, id, image } = l;
-      const sighting = price === undefined ? null : JSON.stringify({ url: row.url, title, price, sku, id, image, about, at: new Date(Date.now()).toISOString() });
       statements.push(
-        env.DB.prepare('INSERT INTO drop_handoff (store, url, seen_at, sighting) VALUES (?, ?, ?, ?)').bind(row.store, row.url, Date.now(), sighting),
+        seenInStock(env, row.store, row.url, l),
         kind === 'spirit' ? scanAfterDrop(env, row.store, now + WATCH_MS) : scanOnce(env, row.store),
       );
     }
@@ -197,7 +195,8 @@ export async function watchDrops(env: Env): Promise<void> {
     await work(env, budget);
     worked = true;
     await checkQuietShops(env, budget).catch((e) => note(env, '', 'quiet error', String(e)).run());
-    await checkHotPages(env, budget).catch((e) => note(env, '', 'hot error', String(e)).run());
+    await sweepOtherShops(env, budget).catch((e) => note(env, '', 'sweep error', String(e)).run());
+    await handOff(env, budget);
     while (Date.now() < deadline - 2000 && (await box.idle(deadline))) {
       await readNew();
       await work(env, budget);
