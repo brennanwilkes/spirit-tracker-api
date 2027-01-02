@@ -13,6 +13,7 @@ import { buildEmailAlert } from "./email_alert";
 import { storeSales } from "./email_summary";
 import { dispatchTrackerRun } from './tracker_schedule';
 import { takeVerdict } from './drops/ours';
+import { readFresh, saveFresh } from './fresh';
 import { DROPS_CRON, watchDrops } from './drops/watch';
 import { scrapeStoresWithNewsletters } from './newsletter_trigger';
 import { handlePublicApi } from './public_api';
@@ -499,15 +500,15 @@ function matchEventsForUser(pack: EmailEventPackV1, rules: EmailRuleV1[], favs: 
         storeId: String(ev.storeId || ""),
         storeLabel: String(ev.storeLabel || ""),
         listingUrl: String(ev.listingUrl || ""),
-        marketNew: ev.marketNew === true,
+        marketNew: ev.marketNew === true && ev.unlinked !== true,
         marketReturn: ev.marketReturn === true,
-        marketOut: ev.marketOut === true,
+        marketOut: ev.marketOut === true && ev.unlinked !== true,
 
         oldPrice: typeof (ev as any).oldPrice === "string" ? (ev as any).oldPrice : undefined,
         newPrice: typeof (ev as any).newPrice === "string" ? (ev as any).newPrice : undefined,
         dropAbs: typeof (ev as any).dropAbs === "number" ? (ev as any).dropAbs : undefined,
         dropPct: typeof (ev as any).dropPct === "number" || (ev as any).dropPct === null ? (ev as any).dropPct : undefined,
-        isCheapestNow: (ev as any).isCheapestNow === true,
+        isCheapestNow: (ev as any).isCheapestNow === true && ev.unlinked !== true,
 
         rarity: typeof (ev as any).rarity === "number" && Number.isFinite((ev as any).rarity) ? (ev as any).rarity : undefined,
 
@@ -920,6 +921,14 @@ async function router(req: Request, env: Env): Promise<Response> {
     if (req.method !== 'POST') return errorJson(req, 405, 'Method not allowed');
     await requireEmailPackHmac(req, env);
     await takeVerdict(env, await readJson(req));
+    return json(req, 200, { ok: true });
+  }
+
+  if (pathname === '/fresh') {
+    if (req.method === 'GET') return json(req, 200, { rows: await readFresh(env) });
+    if (req.method !== 'POST') return errorJson(req, 405, 'Method not allowed');
+    await requireEmailPackHmac(req, env);
+    await saveFresh(env, await readJson(req));
     return json(req, 200, { ok: true });
   }
 

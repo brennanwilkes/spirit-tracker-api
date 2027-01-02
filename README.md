@@ -64,6 +64,7 @@ fault in it cannot stop logins, alert emails or the scrape clock. Design and lim
 - `node scripts/check_bottles_store.mjs`: the shortlist store, against a local database.
 - `node scripts/check_api_bottles.mjs`: the account routes.
 - `node scripts/check_auth.mjs`: sign-up, verification, password reset and Google/GitHub sign-in.
+- `node scripts/check_fresh.mjs`: listings the fast lane just saved (`/fresh`).
 - `node scripts/check_mcp.mjs <site-dir>`: sign-in and every MCP tool, against a site data build.
 
 ## D1 layout

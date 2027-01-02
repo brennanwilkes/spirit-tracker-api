@@ -458,6 +458,8 @@ export function validateEmailEventPackV1(body: any): EmailEventPackV1 {
       headInStockCount,
     };
 
+    if (e.unlinked === true) out.unlinked = true;
+
     if (eventType !== "PRICE_DROP") {
       if (typeof e.newPrice === "string") out.newPrice = e.newPrice;
     }

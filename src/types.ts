@@ -113,6 +113,8 @@ export type EmailPackEventV1 = {
   marketOut: boolean;
   baseInStockCount: number;
   headInStockCount: number;
+  // No full run has linked this bottle yet, so nothing is known about other stores: say nothing about them.
+  unlinked?: boolean;
 
   oldPrice?: string;
   newPrice?: string;
