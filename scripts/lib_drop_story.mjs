@@ -35,7 +35,8 @@ export function dropStory(sql, find, since) {
   events.sort((a, b) => a.at - b.at);
 
   let verdict;
-  if (handoffs.some((h) => h.sent_at !== null)) verdict = 'Seen in stock and handed to the fast lane. If it is not on the data branch, the fault is in that GitHub run.';
+  if (logs.some((l) => l.what === 'not ours' && hit(l.detail))) verdict = 'Seen, and not saved: the store\'s scraper does not keep it. The "not ours" line says which collections it was in.';
+  else if (handoffs.some((h) => h.sent_at !== null)) verdict = 'Seen in stock and handed to the fast lane. If it is not on the data branch, the fault is in that GitHub run.';
   else if (handoffs.length > 0) verdict = 'Seen in stock, but GitHub never accepted the fast lane run.';
   else if (looks.some((l) => JSON.parse(l.look).status === 403)) verdict = 'The shop refused the watcher, so only the store scans could see it.';
   else if (looks.length > 0) verdict = 'Watched, and never in stock at any look. Check for gaps, for 429s, and whether it went on sale after the watch ended.';

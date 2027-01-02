@@ -8,8 +8,8 @@ export function linkKey(url: string): string {
     .replace(/^(\/product\/\d{4,})\/.*$/, '$1');
 }
 
-/** state: 1 in stock, 0 gone, 2 hidden from the site */
-export type StoreFile = { rareMin: number; hosts: string[]; links: Record<string, [state: 0 | 1 | 2, price: string, rarity: number | null, name: string]> };
+/** state: 1 in stock, 0 gone, 2 hidden from the site. shelves: the collections the store's scraper reads, see ours.ts */
+export type StoreFile = { generatedAt: string; rareMin: number; hosts: string[]; shelves: string[] | null; links: Record<string, [state: 0 | 1 | 2, price: string, rarity: number | null, name: string]> };
 
 const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 

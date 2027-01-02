@@ -5,11 +5,12 @@
 import { ALLOWED_ORIGIN } from '../constants';
 import { withTimeout } from '../smtp';
 import type { Env } from '../types';
-import { handOff, kindOf, note, scanAfterDrop, scanOnce, seenInStock } from './handoff';
+import { handOff, note, scanAfterDrop, scanOnce, seenInStock } from './handoff';
 import { LabelReader, type RawMail } from './imap';
 import { Budget, follow, linkKey, type StoreFile } from './links';
 import { look, type Look } from './look';
 import { parseMail } from './mail';
+import { askShop, fingerprint, handleOf, mayBeOurs, PER_ASK, readMemory } from './ours';
 import { checkQuietShops, sweepOtherShops } from './quiet';
 
 type MailRow = { uid_validity: number; uid: number; store: string; pending: string; products: string; elsewhere: string; stalls: number };
@@ -24,7 +25,7 @@ const OPEN_MS = 50_000; // the next minute's run takes over
 const REQUESTS = 44; // of the free plan's 50
 const HANDOFF_REQUESTS = 4; // kept back from the looks
 const LOOK_REQUESTS = 2;
-const MAX_WATCHED_PER_MAIL = 40; // wine is dropped again after its first look
+const MAX_WATCHED_PER_MAIL = 40;
 export const WATCH_MS = 6 * 3600_000;
 const REFUSED_WAIT_MS = 5 * 60_000;
 const MAX_STALLS = 5;
@@ -56,12 +57,31 @@ async function keep(env: Env, uidValidity: number, mails: RawMail[]): Promise<vo
   await env.DB.batch(statements);
 }
 
+/** Which of these pages the store's scraper would not save. Shopify only: the other shops do not say, so their pages are watched. */
+async function rejected(env: Env, store: string, shelves: string[] | null, urls: string[], budget: Budget): Promise<string[]> {
+  const shop = await env.DB.prepare('SELECT host, seen FROM drop_quiet WHERE store = ? AND shopify = 1').bind(store).first<{ host: string; seen: string }>();
+  if (shop === null) return [];
+  const seen = readMemory(shop.seen);
+  const pages = urls.filter((u) => u.includes('/products/'));
+  const out: string[] = [];
+  for (let i = 0; i < pages.length && budget.left > LOOK_REQUESTS + HANDOFF_REQUESTS; i += PER_ASK) {
+    const batch = pages.slice(i, i + PER_ASK);
+    const answers = await askShop(shop.host, batch.map(handleOf), budget);
+    for (const url of batch) {
+      const a = answers.get(handleOf(url));
+      if (a !== undefined && (!mayBeOurs(shelves, a) || seen[handleOf(url)]?.[2] === fingerprint(a))) out.push(url);
+    }
+  }
+  return out;
+}
+
 async function followLinks(env: Env, mail: MailRow, budget: Budget): Promise<void> {
   const links: string[] = JSON.parse(mail.pending);
   const products: Product[] = JSON.parse(mail.products);
   const elsewhere: string[] = JSON.parse(mail.elsewhere);
   const found = new Map<string, { url: string; product: boolean }>();
   const watch: Array<{ url: string; known: number }> = [];
+  const notes: D1PreparedStatement[] = [];
   const unwatched: string[] = [];
   let error: string | null = null;
   let giveUp = false;
@@ -81,6 +101,7 @@ async function followLinks(env: Env, mail: MailRow, budget: Budget): Promise<voi
 
     const known = new Set(products.map((p) => p[0]));
     let watched = products.filter((p) => p.length === 1 || p[1] === 0).length;
+    const inMail: Array<{ url: string; key: string; entry: StoreFile['links'][string] | undefined }> = [];
     for (const link of links) {
       const end = found.get(link);
       if (end === undefined) continue;
@@ -93,6 +114,21 @@ async function followLinks(env: Env, mail: MailRow, budget: Budget): Promise<voi
       const key = linkKey(url);
       known.add(key);
       const entry = store.links[key];
+      inMail.push({ url, key, entry });
+    }
+
+    const notOurs = new Set<string>();
+    try {
+      for (const url of await rejected(env, mail.store, store.shelves, inMail.filter((p) => p.entry === undefined).map((p) => p.url), budget)) notOurs.add(url);
+    } catch (e) {
+      error = String(e); // then they are watched
+    }
+    for (const { url, key, entry } of inMail) {
+      if (notOurs.has(url)) {
+        products.push([key, 'not ours']);
+        notes.push(note(env, mail.store, 'not ours', JSON.stringify({ url, from: 'newsletter' })));
+        continue;
+      }
       products.push(entry === undefined ? [key] : [key, ...entry]);
       if (entry !== undefined && entry[0] !== 0) continue;
       if (++watched <= MAX_WATCHED_PER_MAIL) watch.push({ url, known: entry === undefined ? 0 : 1 });
@@ -112,6 +148,7 @@ async function followLinks(env: Env, mail: MailRow, budget: Budget): Promise<voi
     ...watch.map(({ url, known }) =>
       env.DB.prepare('INSERT INTO drop_watch (store, url, added_at, until_at, known) VALUES (?, ?, ?, ?, ?) ON CONFLICT (store, url) DO UPDATE SET until_at = excluded.until_at, known = excluded.known')
         .bind(mail.store, url, now, now + WATCH_MS, known)),
+    ...notes,
     ...(unwatched.length === 0 ? [] : [note(env, mail.store, 'not watched', unwatched.join(' '))]),
     ...(done && !giveUp ? [scanOnce(env, mail.store)] : []),
   ]);
@@ -134,16 +171,15 @@ async function lookAtWatched(env: Env, budget: Budget): Promise<void> {
       refused = true;
       seen = JSON.stringify({ status: 0, available: null, title: String(e) });
     }
-    const kind = row.known === 1 ? 'spirit' : l === null ? 'unknown' : kindOf(l);
     const gone = l !== null && (l.available === false || l.status === 404 || l.status === 410);
     const inStock = l !== null && l.available === true ? 1 : gone ? 0 : row.in_stock;
-    statements.push(env.DB.prepare('UPDATE drop_watch SET checked_at = ?, retry_at = ?, last = ?, in_stock = ?, until_at = CASE WHEN ? THEN 0 ELSE until_at END WHERE store = ? AND url = ?')
-      .bind(now, refused ? now + REFUSED_WAIT_MS : 0, seen, inStock, kind === 'other' ? 1 : 0, row.store, row.url));
-    if (l !== null && inStock === 1 && row.in_stock === 0 && kind !== 'other') {
-      statements.push(
-        seenInStock(env, row.store, row.url, l),
-        kind === 'spirit' ? scanAfterDrop(env, row.store, now + WATCH_MS) : scanOnce(env, row.store),
-      );
+    statements.push(env.DB.prepare('UPDATE drop_watch SET checked_at = ?, retry_at = ?, last = ?, in_stock = ? WHERE store = ? AND url = ?')
+      .bind(now, refused ? now + REFUSED_WAIT_MS : 0, seen, inStock, row.store, row.url));
+    if (l !== null && inStock === 1 && row.in_stock === 0) {
+      statements.push(seenInStock(env, row.store, row.url, l));
+      if (row.known === 1) statements.push(scanAfterDrop(env, row.store, now + WATCH_MS));
+      // At a Shopify shop the fast lane's answer decides about further scans (takeVerdict).
+      else if (!row.url.includes('/products/')) statements.push(scanOnce(env, row.store));
     }
     if (seen !== row.last) statements.push(env.DB.prepare('INSERT OR REPLACE INTO drop_look (store, url, at, look) VALUES (?, ?, ?, ?)').bind(row.store, row.url, Date.now(), seen));
   });

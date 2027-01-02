@@ -12,6 +12,7 @@ import { sendMailSmtp } from './smtp';
 import { buildEmailAlert } from "./email_alert";
 import { storeSales } from "./email_summary";
 import { dispatchTrackerRun } from './tracker_schedule';
+import { takeVerdict } from './drops/ours';
 import { DROPS_CRON, watchDrops } from './drops/watch';
 import { scrapeStoresWithNewsletters } from './newsletter_trigger';
 import { handlePublicApi } from './public_api';
@@ -913,6 +914,13 @@ async function router(req: Request, env: Env): Promise<Response> {
   if (pathname === '/email') {
     if (req.method !== 'POST') return errorJson(req, 405, 'Method not allowed');
     return handleEmailPack(req, env);
+  }
+
+  if (pathname === '/drops/verdict') {
+    if (req.method !== 'POST') return errorJson(req, 405, 'Method not allowed');
+    await requireEmailPackHmac(req, env);
+    await takeVerdict(env, await readJson(req));
+    return json(req, 200, { ok: true });
   }
 
   if (pathname === '/unsubscribe') {

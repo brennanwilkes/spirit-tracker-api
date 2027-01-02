@@ -1,16 +1,16 @@
-// Drops no newsletter announces: asks each Shopify shop which products changed since the last check, in one request. A spirit that is for sale and that
-// our data does not have in stock goes to the fast lane; a page published just now and not yet on sale is looked at every minute for 6 hours, because shops
+// Drops no newsletter announces: asks each Shopify shop which products changed since the last check, in one request. A product that is for sale, that
+// our data does not have in stock and that the store's scraper may keep (ours.ts) goes to the fast lane; a page published just now and not yet on sale is looked at every minute for 6 hours, because shops
 // publish a page shortly before the drop. No shop list: each store is probed once. The other shops: a GitHub job (sweepOtherShops).
 import { ALLOWED_ORIGIN } from '../constants';
 import { dispatchWorkflow } from '../tracker_schedule';
 import type { Env } from '../types';
-import { kindOf, note, seenInStock } from './handoff';
+import { note, seenInStock } from './handoff';
 import { linkKey, type Budget, type StoreFile } from './links';
-import { look } from './look';
+import { askShop, fingerprint, mayBeOurs, PER_ASK, readMemory } from './ours';
 import { WATCH_MS } from './watch';
 
 type Shop = { store: string; host: string; shopify: number; next_at: number; seen: string; newest: number };
-type Changed = { handle: string; title: string; productType: string; availableForSale: boolean; updatedAt: string; publishedAt: string };
+type Changed = { handle: string; title: string; availableForSale: boolean; updatedAt: string; publishedAt: string };
 
 const MINUTE = 60_000;
 const EVERY = 10 * MINUTE;
@@ -19,9 +19,12 @@ const REPROBE = 30 * 24 * 60 * MINUTE;
 const HANDED_OVER = 60 * MINUTE; // until the site's data has the bottle
 const JUST_PUBLISHED = 24 * 60 * MINUTE;
 const PER_RUN = 3;
-const LOOKS = 5; // per shop and check; the rest waits for the next one
-const REMEMBERED = 300;
+const ASKS = 3; // per shop and check; the rest waits for the next minute
+const REMEMBERED = 300; // more than one check can bring
 const SWEEP_EVERY = 15; // minutes
+
+/** A shop that says no is left alone for longer than one that merely failed. */
+const waitAfter = (e: unknown) => (/HTTP (403|429|5\d\d)/.test(String(e)) ? AFTER_REFUSAL : EVERY);
 
 const later = (env: Env, store: string, at: number) => env.DB.prepare('UPDATE drop_quiet SET next_at = ? WHERE store = ?').bind(at, store);
 
@@ -52,7 +55,7 @@ async function probe(env: Env, shop: Shop, budget: Budget): Promise<void> {
 /** Shopify's public Storefront API, which needs no key. Last changed first; a sale, a restock and a new page all count as a change. Sold-out bottles that
  * the shop hides are left out. */
 async function lastChanged(host: string, count: number, budget: Budget): Promise<Changed[]> {
-  const query = `{ products(first: ${count}, sortKey: UPDATED_AT, reverse: true) { nodes { handle title productType availableForSale updatedAt publishedAt } } }`;
+  const query = `{ products(first: ${count}, sortKey: UPDATED_AT, reverse: true) { nodes { handle title availableForSale updatedAt publishedAt } } }`;
   const res = await budget.fetch(`https://${host}/api/2026-07/graphql.json`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query }) });
   if (!res.ok) {
     await res.body?.cancel();
@@ -83,62 +86,68 @@ async function check(env: Env, shop: Shop, budget: Budget): Promise<void> {
     if (list.every(isNew)) notes.push(note(env, store, 'quiet overflow', `over ${list.length} changes since ${new Date(newest).toISOString()}`));
   }
 
-  // handle -> 1: nothing for us; else the time it was handed over.
-  const seen: Record<string, number> = JSON.parse(shop.seen);
-  const remember = (handle: string, value: number) => {
+  const changed = list.filter(isNew).reverse();
+  const seen = readMemory(shop.seen);
+  const remember = (handle: string, ...value: [number, number, string]) => {
     delete seen[handle]; // moves it to the end, the last to be forgotten
     seen[handle] = value;
   };
-  let links: StoreFile['links'] | null = null;
-  let looks = 0;
-  let upTo = newest;
-  for (const p of list.filter(isNew).reverse()) {
-    const url = `https://${host}/products/${p.handle}`;
-    const about = { status: 200, available: p.availableForSale, title: p.title, about: p.productType };
-    const settled = seen[p.handle] === 1 || (seen[p.handle] !== undefined && now - seen[p.handle] < HANDED_OVER);
-    if (!settled && kindOf(about) !== 'other') {
-      if (!p.availableForSale) {
-        if (now - Date.parse(p.publishedAt) < JUST_PUBLISHED) {
+  let waiting: Changed[] = [];
+  let wait: number | null = null;
+  if (changed.length > 0) {
+    const file = await storeFile(store, budget);
+    if (file.shelves === undefined) throw new Error(`store-${store}.json does not say which collections are read`);
+    waiting = changed.filter((p) => {
+      const before = seen[p.handle];
+      if (before !== undefined && (before[0] === time(p) || now - before[1] < HANDED_OVER)) return false;
+      const state = file.links[linkKey(`https://${host}/products/${p.handle}`)]?.[0];
+      return state !== 1 && state !== 2 && (p.availableForSale || now - Date.parse(p.publishedAt) < JUST_PUBLISHED);
+    });
+    for (let n = 0; n < ASKS && waiting.length > 0 && budget.left >= 3; n++) {
+      const batch = waiting.slice(0, PER_ASK);
+      let answers: Awaited<ReturnType<typeof askShop>>;
+      try {
+        answers = await askShop(host, batch.map((p) => p.handle), budget);
+      } catch (e) {
+        // What was found before this still goes out.
+        notes.push(note(env, store, 'quiet error', String(e)));
+        wait = waitAfter(e);
+        break;
+      }
+      for (const p of batch) {
+        const url = `https://${host}/products/${p.handle}`;
+        const a = answers.get(p.handle);
+        const rejected = seen[p.handle]?.[2] ?? '';
+        if (a === undefined) {
+          remember(p.handle, time(p), 0, rejected);
+          continue;
+        }
+        const print = fingerprint(a);
+        if (rejected === print || !mayBeOurs(file.shelves, a)) {
+          if (rejected !== print) notes.push(note(env, store, 'not ours', JSON.stringify({ url, title: a.title, in: a.collections.nodes.map((c) => c.handle) })));
+          remember(p.handle, time(p), 0, print);
+        } else if (!a.availableForSale) {
           notes.push(
-            note(env, store, 'new page', JSON.stringify({ url, title: p.title, published: p.publishedAt })),
+            note(env, store, 'new page', JSON.stringify({ url, title: a.title, published: p.publishedAt })),
             env.DB.prepare('INSERT INTO drop_watch (store, url, added_at, until_at) VALUES (?, ?, ?, ?) ON CONFLICT (store, url) DO UPDATE SET until_at = max(until_at, excluded.until_at)').bind(store, url, now, now + WATCH_MS),
           );
-        }
-      } else {
-        links ??= (await storeFile(store, budget)).links;
-        const entry = links[linkKey(url)];
-        // Handed over an hour ago or more and still not in our data: the store's scraper does not keep it (a glass, a liqueur).
-        if (entry === undefined && seen[p.handle] !== undefined) remember(p.handle, 1);
-        else if (entry === undefined || entry[0] === 0) {
+          remember(p.handle, time(p), 0, '');
+        } else {
+          remember(p.handle, time(p), now, '');
           // The watch list may have been first.
-          if (await env.DB.prepare('SELECT 1 FROM drop_handoff WHERE store = ? AND url = ? AND seen_at > ?').bind(store, url, now - HANDED_OVER).first() !== null) {
-            remember(p.handle, now);
-            upTo = time(p);
-            continue;
-          }
-          if (looks === LOOKS || budget.left < 1) {
-            upTo = Math.min(upTo, time(p) - 1); // a drop changes several bottles in the same second
-            break;
-          }
-          looks++;
-          // Its tags and description tell wine from whisky, and it has the price.
-          const l = await look(url, budget);
-          if (l.status === 429 || l.status === 403 || l.status >= 500) throw new Error(`HTTP ${l.status}`);
-          const kind = kindOf(l);
-          if (kind !== 'spirit') {
-            remember(p.handle, 1);
-            if (kind === 'unknown') notes.push(note(env, store, 'quiet skip', JSON.stringify({ url, title: p.title, type: p.productType })));
-          } else if (l.available === true) {
-            remember(p.handle, now);
-            notes.push(note(env, store, entry === undefined ? 'new bottle' : 'restock', JSON.stringify({ url, title: p.title, price: l.price, changed: p.updatedAt })), seenInStock(env, store, url, l));
-          }
+          if (await env.DB.prepare('SELECT 1 FROM drop_handoff WHERE store = ? AND url = ? AND seen_at > ?').bind(store, url, now - HANDED_OVER).first() !== null) continue;
+          const price = Number(a.priceRange.minVariantPrice.amount).toFixed(2);
+          const what = file.links[linkKey(url)] === undefined ? 'new bottle' : 'restock';
+          notes.push(note(env, store, what, JSON.stringify({ url, title: a.title, price, changed: p.updatedAt })), seenInStock(env, store, url, { title: a.title, price }));
         }
       }
+      waiting = waiting.slice(PER_ASK);
     }
-    upTo = time(p);
   }
+  // Not finished: the same changes come again next time, without those remembered.
+  const upTo = waiting.length > 0 || changed.length === 0 ? newest : time(changed[changed.length - 1]);
   await env.DB.batch([
-    env.DB.prepare('UPDATE drop_quiet SET next_at = ?, newest = ?, seen = ? WHERE store = ?').bind(now + EVERY, upTo, JSON.stringify(Object.fromEntries(Object.entries(seen).slice(-REMEMBERED))), store),
+    env.DB.prepare('UPDATE drop_quiet SET next_at = ?, newest = ?, seen = ? WHERE store = ?').bind(now + (wait ?? (waiting.length > 0 ? MINUTE : EVERY)), upTo, JSON.stringify(Object.fromEntries(Object.entries(seen).slice(-REMEMBERED))), store),
     ...notes,
   ]);
 }
@@ -153,7 +162,7 @@ export async function checkQuietShops(env: Env, budget: Budget): Promise<void> {
     try {
       await (shop.shopify === 1 && shop.host !== '' ? check : probe)(env, shop, budget);
     } catch (e) {
-      await env.DB.batch([later(env, shop.store, Date.now() + AFTER_REFUSAL), note(env, shop.store, 'quiet error', String(e))]);
+      await env.DB.batch([later(env, shop.store, Date.now() + waitAfter(e)), note(env, shop.store, 'quiet error', String(e))]);
     }
   }
 }

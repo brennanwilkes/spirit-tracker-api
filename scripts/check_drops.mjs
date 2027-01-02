@@ -22,7 +22,7 @@ registerHooks({
 const { parseMail, NEVER_OPEN, SOCIAL } = await import('../src/drops/mail.ts');
 const { linkKey } = await import('../src/drops/links.ts');
 const { watchDrops } = await import('../src/drops/watch.ts');
-const { kindOf } = await import('../src/drops/handoff.ts');
+const { takeVerdict, fingerprint } = await import('../src/drops/ours.ts');
 
 // ── The two copies of linkKey agree on every tracked product ──
 const tracker = await import(path.resolve(import.meta.dirname, '../../spirit-tracker/tools/lib/store_links.mjs'));
@@ -98,10 +98,23 @@ let inStock = false;
 let notLive = false;
 let githubDown = false;
 const quietAsked = [];
+const asks = []; // the products asked about, per request
+const moved = new Map(); // handle -> the collection it is in now
+const described = (handle, shelf) => ({ title: handle, productType: '', tags: [], descriptionHtml: 'x'.repeat(20_000), collections: { nodes: [{ handle: shelf }] } });
+/** The shop's answer; what it is in depends on its handle only. */
+const shopProduct = (handle) => {
+  const p = quietShops.get('craftcellars.ca')?.find?.((x) => x.handle === handle);
+  if (p === undefined) return null;
+  return { ...described(handle, moved.get(handle) ?? (/wine|tignanello|moonshine|scotch-ale/.test(handle) ? 'not-read' : 'whisky')), title: p.title, availableForSale: p.availableForSale, priceRange: { minVariantPrice: { amount: '99.0' } } };
+};
+let shelves = ['whisky', 'rum', 'gin'];
 const quietShops = new Map();
 const started = []; // fast lane runs: { at, store, sightings, vpn }
 const sweeps = [];
 let quietLook = null;
+let productDown = false;
+let asksDown = false;
+let productAsked = 0;
 globalThis.fetch = async (url, init) => {
   requests++;
   const u = new URL(url);
@@ -130,6 +143,20 @@ globalThis.fetch = async (url, init) => {
   }
   if (u.pathname.endsWith('/graphql.json')) {
     assert.equal(init.headers['content-type'], 'application/json');
+    const { query: asked0, variables } = JSON.parse(init.body);
+    const { handle } = variables ?? {};
+    const batch = [...asked0.matchAll(/p(\d+): product\(handle: "([^"]+)"\)/g)];
+    if (batch.length > 0) {
+      assert.ok(batch.length <= 7);
+      asks.push(batch.map((m) => m[2]));
+      if (asksDown) return Response.json({ errors: [{ message: 'busy' }] });
+      return Response.json({ data: Object.fromEntries(batch.map((m) => [`p${m[1]}`, shopProduct(m[2])])) });
+    }
+    if (handle !== undefined) {
+      productAsked++;
+      if (productDown) return Response.json({ errors: [{ message: 'busy' }] });
+      return Response.json({ data: { product: { id: 'gid://shopify/Product/7', handle, ...(shopProduct(handle) ?? described(handle, 'whisky')) } } });
+    }
     assert.ok(u.hostname.startsWith('www.'), 'a redirect would turn the POST into a GET');
     quietAsked.push('query');
     const shop = quietShops.get(u.hostname.slice(4));
@@ -140,7 +167,7 @@ globalThis.fetch = async (url, init) => {
   if (quietLook !== null && u.pathname.endsWith('.js')) return quietLook(u);
   if (u.pathname.includes('/lookup/')) {
     const file = path.join(siteDir, 'lookup', path.basename(u.pathname));
-    return fs.existsSync(file) ? new Response(fs.readFileSync(file)) : new Response(null, { status: 404 });
+    return fs.existsSync(file) ? Response.json({ ...JSON.parse(fs.readFileSync(file)), shelves }) : new Response(null, { status: 404 });
   }
   if (u.hostname === 'track.example') return new Response(null, { status: 302, headers: { location: decodeURIComponent(u.searchParams.get('to')) } });
   if (u.hostname === 'broken.example') return new Response(null, { status: 302, headers: { location: 'http://' } });
@@ -151,13 +178,14 @@ globalThis.fetch = async (url, init) => {
   return new Response('<title>Page</title>');
 };
 
-// One minute's run is 50 s of waiting: make its clock run 100 times faster.
+// One minute's run is 50 s of waiting: make its clock run SPEED times faster.
+const SPEED = 250;
 const realTimeout = globalThis.setTimeout;
 const realNow = Date.now;
 const t0 = realNow();
 let skipped = 0;
-globalThis.setTimeout = (f, ms, ...a) => realTimeout(f, ms / 100, ...a);
-Date.now = () => t0 + skipped + (realNow() - t0) * 100;
+globalThis.setTimeout = (f, ms, ...a) => realTimeout(f, ms / SPEED, ...a);
+Date.now = () => t0 + skipped + (realNow() - t0) * SPEED;
 const minute = async (ms = 60_000) => { requests = 0; await watchDrops(env); assert.ok(requests <= 44, `${requests} requests in one run`); skipped += ms; };
 const mailRow = (uid) => db.prepare('SELECT * FROM drop_mail WHERE uid = ?').get(uid);
 const tracked = (to) => `https://track.example/c?to=${encodeURIComponent(to)}`;
@@ -212,38 +240,16 @@ assert.equal(mailRow(10).store, '');
 console.log(`100-link mail: finished in ${runs} runs, 40 pages watched`);
 
 // ── The benchmark: Springbank 12 CS at Craft Cellars, 2026-12-29 ──
-for (const [want, title, about] of [
-  ['other', 'G4 Reposado Madera Tequila', " | 750ml, Reposado, Tequila | aged in vintage Jack Daniel's whiskey barrels"],
-  ['other', 'Hennessy VS Cognac 1.75L', ' | Cognac, Hennessy, Spirits, Spirits35 | Matured in new oak barrels'],
-  ['other', 'Patron Gran Platinum', 'Tequila | Gift-boxed-spirits, weekly-flyer | an ultra-premium tequila'],
-  ['spirit', 'Springbank 12 Year Old Cask Strength 2025', ' | Campbeltown, Scotch Whisky, Single Malt | rum casks'],
-  ['other', 'Smirnoff 750mL', "Spirits/Vodka | deposit--0.10 | the world's No. 1 vodka"],
-  ['other', 'Beatbox Blue Razz 500mL', 'Spirits/Ready To Serve | new-arrival | a vibrant spirit'],
-  ['other', "Mott's Clamato Caesar Gin Cucumber 458mL", 'Coolers/Ready To Drink/Singles | deposit--0.10 | ready-to-drink'],
-  ['other', '10c Dep Fee', 'Fee |  | '],
-  ['other', 'Kooksoondang Banana Rice Makgeolli 750ml', 'Other Spirit | other spirit | controlled fermentation'],
-  ['unknown', 'House Syrup Jar', ' |  | a jar'],
-  ['spirit', 'Springbank 12 Year Old Cask Strength 2025', '127617 | Campbeltown, Limit 1, Scotch Whisky, Single Malt | '],
-  ['spirit', 'Weller Antique 107', 'Spirits |  | '],
-  ['spirit', 'Weller Antique 107', 'Wine & Spirits |  | '],
-  ['spirit', 'Blanton\'s Gold', ' |  | a single barrel bourbon'],
-  ['spirit', 'Kilchoman Tequila Cask', ' |  | Islay single malt'],
-  ['spirit', 'Longrow Red', 'Spirits |  | finished in wine casks'],
-  ['unknown', 'Arran Amarone Wine Cask', ' |  | '],
-  ['unknown', 'Mystery Bottle', ' |  | '],
-]) assert.equal(kindOf({ status: 200, available: true, title, about }), want, title);
-
 // Linked in the mail, its page a 404 for 63 more minutes, then on sale for about 3.
 const SB12 = 'https://craftcellars.ca/products/springbank-12-year-old-cask-strength-copy';
 notLive = true;
 db.exec('UPDATE drop_watch SET until_at = 0; DELETE FROM drop_scan; DELETE FROM drop_handoff');
 started.length = 0;
-inbox.push({ uid: 11, raw: newsletter('craftcellars', ['https://', 'https://broken.example/x', tracked(SB12), 'https://craftcellars.ca/products/merlot']) });
+inbox.push({ uid: 11, raw: newsletter('craftcellars', ['https://', 'https://broken.example/x', tracked(SB12)]) });
 await minute();
 assert.ok(mailRow(11).done_at !== null && mailRow(11).error === null, 'malformed links must not hold up the mail');
 const sb12 = () => db.prepare('SELECT at, look FROM drop_look WHERE url = ? ORDER BY at').all(SB12).map((r) => ({ at: r.at, ...JSON.parse(r.look) }));
 assert.deepEqual(started.map((s) => [s.store, s.sightings.length]), [['craftcellars', 0]], 'every newsletter gets one store scan');
-assert.equal(db.prepare("SELECT until_at FROM drop_watch WHERE url LIKE '%merlot'").get().until_at, 0, 'wine is not watched');
 for (let m = 0; m < 15; m++) await minute(4 * 60_000);
 assert.equal(started.length, 1);
 assert.deepEqual(sb12().map((l) => l.status), [404]);
@@ -263,8 +269,9 @@ await minute();
 inStock = false;
 await minute();
 assert.equal(started.length, 2, 'one hand-off per arrival');
+await takeVerdict(env, { store: 'craftcellars', kept: [SB12], notKept: [] });
 const [bottle] = started[1].sightings;
-assert.deepEqual([bottle.url, bottle.price, bottle.sku, bottle.id, bottle.image], [SB12, '189.99', '127617', 8381687038144, 'https://cdn.example/a.png']);
+assert.deepEqual([bottle.url, bottle.price, bottle.sku, bottle.product.handle], [SB12, '189.99', '127617', 'springbank-12-year-old-cask-strength-copy']);
 assert.ok(Date.parse(bottle.at) - live12 <= 120_000, 'the time it was seen, not the time it was sent');
 const seen12 = sb12();
 assert.deepEqual(seen12.map((l) => l.available), [null, true, false]);
@@ -298,13 +305,12 @@ const change = (handle, availableForSale, more = {}) => {
   if (i >= 0) shop.splice(i, 1);
   shop.push({ handle, title: handle, productType: '129948', availableForSale, updatedAt: new Date(Date.now()).toISOString(), publishedAt: '2025-01-01T00:00:00Z', ...more });
 };
-const looked = [];
-quietLook = (u) => {
+const savedLook = (u) => {
   const handle = u.pathname.split('/').pop().replace('.js', '');
-  looked.push(handle);
   const p = shop.find((x) => x.handle === handle);
   return Response.json({ title: p.title, available: p.availableForSale, price: 9900, published_at: 'x', id: 7, featured_image: null, type: p.productType, tags: [/wine|tignanello/.test(handle) ? 'Red Wine' : 'Scotch Whisky'], description: null, variants: [{ sku: '55' }] });
 };
+quietLook = savedLook;
 const quietLog = () => db.prepare("SELECT what FROM drop_log WHERE what IN ('new page', 'new bottle', 'restock', 'quiet start', 'quiet error', 'quiet overflow') ORDER BY id").all().map((r) => r.what);
 const minutes = async (n, each = 1) => { for (let m = 0; m < n; m++) await minute(each * 60_000); };
 quietShops.set('craftcellars.ca', shop);
@@ -312,6 +318,7 @@ change(onShelf, true);
 skipped += ((10 - new Date(Date.now()).getUTCMinutes() + 60) % 60) * 60_000; // at :07 it looks for new stores
 db.exec("DELETE FROM drop_quiet; INSERT INTO drop_quiet (store) VALUES ('craftcellars'), ('kwm'); DELETE FROM drop_log; DELETE FROM drop_scan; UPDATE drop_watch SET until_at = 0");
 quietAsked.length = 0;
+asks.length = 0;
 const beforeQuiet = started.length;
 await minutes(3);
 assert.equal(started.length, beforeQuiet, 'the first answer is where it starts from');
@@ -322,32 +329,101 @@ change('tignanello-2022', true);
 change(gone, true);
 change('springbank-99', true, { publishedAt: new Date(Date.now()).toISOString() });
 await minutes(3, 4);
-assert.deepEqual(looked.sort(), ['springbank-99', gone, 'tignanello-2022'].sort(), 'an ordinary sale costs no extra request');
-assert.deepEqual(started.slice(beforeQuiet).flatMap((r) => r.sightings.map((x) => [x.url, x.price, x.sku])).sort(), [[`https://www.craftcellars.ca/products/${gone}`, '99.00', '55'], ['https://www.craftcellars.ca/products/springbank-99', '99.00', '55']].sort());
+assert.deepEqual(asks.map((a) => [...a].sort()), [['springbank-99', gone, 'tignanello-2022'].sort()], 'one request for all three; an ordinary sale is not asked about');
+assert.deepEqual(started.slice(beforeQuiet).flatMap((r) => r.sightings.map((x) => [x.url, x.price])).sort(), [[`https://www.craftcellars.ca/products/${gone}`, '99.00'], ['https://www.craftcellars.ca/products/springbank-99', '99.00']].sort());
 assert.equal(started.length, beforeQuiet + 1, 'both in one run');
 assert.deepEqual(quietLog().sort(), ['new bottle', 'quiet start', 'restock']);
-looked.length = 0;
+// Products whose names sound like ours (the emails of 2027-01-01) never leave the Worker, however often the shop edits them.
+const sentSince = (n) => started.slice(n).flatMap((r) => r.sightings.map((x) => x.url.split('/').pop()));
+const notOurs = () => db.prepare("SELECT count(*) n FROM drop_log WHERE what = 'not ours'").get().n;
+let n = started.length;
+for (let k = 0; k < 3; k++) {
+  for (const h of ['ole-smoky-strawberry-moonshine-50ml', 'a-wee-angry-scotch-ale', 'tignanello-2022']) change(h, true);
+  change(gone, true);
+  await minutes(3, 4);
+}
+assert.deepEqual(sentSince(n), [], 'in no collection the scraper reads');
+assert.equal(notOurs(), 3, 'one line each, not one per edit');
+moved.set('tignanello-2022', 'whisky');
 change('tignanello-2022', true);
+await minutes(3, 4);
+assert.deepEqual(sentSince(n), ['tignanello-2022'], 'moved to a collection we read: sent at once');
+
+// A scraper that goes through the whole shop: only the job can tell, and its no holds until the product changes.
+shelves = null;
+n = started.length;
+change('wine-of-the-week', true);
+await minutes(3, 4);
+assert.deepEqual(sentSince(n), ['wine-of-the-week']);
+const wineUrl = started.at(-1).sightings[0].url;
+await minutes(13, 5);
+change('wine-of-the-week', true);
+await minutes(3, 4);
+assert.deepEqual(sentSince(n), ['wine-of-the-week', 'wine-of-the-week'], 'a job that never answered is no answer');
+await takeVerdict(env, { store: 'craftcellars', kept: [], notKept: [wineUrl] });
+await minutes(13, 5);
+change('wine-of-the-week', true);
+await minutes(3, 4);
+assert.equal(sentSince(n).length, 2, 'rejected and unchanged');
+moved.set('wine-of-the-week', 'whisky');
+change('wine-of-the-week', true);
+await minutes(3, 4);
+assert.equal(sentSince(n).length, 3, 'rejected, then changed: asked again');
+shelves = ['whisky', 'rum', 'gin'];
+n = started.length;
 change(gone, true);
 await minutes(3, 4);
-assert.deepEqual(looked, [], 'neither the wine nor the bottle just handed over is looked at again');
-assert.equal(started.length, beforeQuiet + 1);
+assert.deepEqual(sentSince(n), [gone], 'a restock of a bottle we know');
+assert.equal(started.at(-1).sightings[0].product.collections.nodes[0].handle, 'whisky');
+assert.equal(started.at(-1).sightings[0].product.descriptionHtml.length, 10_000);
+assert.equal(fingerprint(started.at(-1).sightings[0].product), fingerprint(shopProduct(gone)), 'the job and the Worker mean the same product');
 
-looked.length = 0;
-await minutes(13, 5);
-change('springbank-99', true);
+// A newsletter's wine is never watched; a page that is not live yet is.
+db.exec("DELETE FROM drop_watch");
+change('wine-by-mail', true);
+change('ardbeg-by-mail', false);
+quietLook = null;
+inbox.push({ uid: 20, raw: newsletter('craftcellars', ['wine-by-mail', 'ardbeg-by-mail', 'not-live-yet'].map((h) => `https://craftcellars.ca/products/${h}`)) });
+await minute();
+assert.deepEqual(db.prepare('SELECT url FROM drop_watch ORDER BY url').all().map((r) => r.url.split('/').pop()).filter((h) => h !== 'wine-by-mail'), ['ardbeg-by-mail', 'not-live-yet']);
+assert.ok(!db.prepare('SELECT url FROM drop_watch').all().some((r) => /wine-by-mail/.test(r.url)));
+quietLook = savedLook;
+db.exec("DELETE FROM drop_scan; UPDATE drop_watch SET until_at = 0");
 await minutes(3, 4);
-change('springbank-99', true);
+
+asksDown = true;
+n = started.length;
+change('ardbeg-97', true);
 await minutes(3, 4);
-assert.deepEqual([looked, started.length], [[], beforeQuiet + 1], 'what the scraper does not keep is passed on once');
+assert.equal(started.length, n);
+asksDown = false;
+await minutes(4, 4);
+assert.deepEqual(sentSince(n), ['ardbeg-97'], 'a shop that failed once is asked again ten minutes later');
+
+productDown = true;
+n = started.length;
+change('ardbeg-99', true);
+await minutes(12, 1);
+assert.equal(started.length, n + 1, 'waits for the product data, then goes without it');
+assert.equal(started.at(-1).sightings[0].product, undefined);
+productDown = false;
+const asked = productAsked;
+githubDown = true;
+change('ardbeg-98', true);
+await minutes(12, 1);
+githubDown = false;
+await minutes(2);
+assert.equal(started.at(-1).sightings[0].product.handle, 'ardbeg-98');
+assert.equal(productAsked, asked + 1, 'the product data is asked for once');
+const beforeHazel = started.length;
 
 change('hazelburn-99', false, { publishedAt: new Date(Date.now()).toISOString() });
 await minutes(3, 4);
-assert.equal(started.length, beforeQuiet + 1);
+assert.equal(started.length, beforeHazel);
 assert.equal(quietLog().at(-1), 'new page');
 change('hazelburn-99', true, { publishedAt: new Date(Date.now()).toISOString() });
 await minutes(2);
-assert.deepEqual(started.slice(beforeQuiet + 1).flatMap((r) => r.sightings.map((x) => x.url)), ['https://www.craftcellars.ca/products/hazelburn-99'], 'handed over the minute it goes on sale');
+assert.deepEqual(started.slice(beforeHazel).flatMap((r) => r.sightings.map((x) => x.url)), ['https://www.craftcellars.ca/products/hazelburn-99'], 'handed over the minute it goes on sale');
 assert.ok(dropStory((q) => db.prepare(q).all(), 'hazelburn-99', 0).events.some((e) => /new page/.test(e.line)));
 db.exec('DELETE FROM drop_scan; UPDATE drop_watch SET until_at = 0');
 console.log('quiet drops: restock, new bottle and page before its drop all start the fast lane; sales and wine do not');
