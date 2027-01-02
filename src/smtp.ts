@@ -207,7 +207,8 @@ function buildMime(mail: Mail): { headers: string[]; body: string } {
   };
 }
 
-export async function sendMailSmtp(env: Env, mail: Mail): Promise<void> {
+/** What the mail server answered when it took the message, and the Message-ID: to trace an email that never arrived. */
+export async function sendMailSmtp(env: Env, mail: Mail): Promise<{ answer: string; messageId: string }> {
   const host = String(env.MAIL_HOST || "").trim();
   const port = Number(env.MAIL_PORT || "0");
   const username = String(env.MAIL_USERNAME || "").trim();
@@ -282,10 +283,12 @@ export async function sendMailSmtp(env: Env, mail: Mail): Promise<void> {
     await withTimeout(client.sendRaw(data), timeoutMs, "SMTP send data");
     r = await withTimeout(client.readResponse(), timeoutMs, "SMTP data response");
     if (r.code !== 250) throw new Error(`SMTP send failed (${r.code}): ${r.lines.join(" | ")}`);
+    const answer = r.lines.join(" | ");
 
     try {
       await withTimeout(client.cmd("QUIT"), timeoutMs, "SMTP QUIT");
     } catch {}
+    return { answer, messageId: msgId };
   } finally {
     await client.close();
   }

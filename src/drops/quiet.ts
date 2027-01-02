@@ -21,10 +21,11 @@ const JUST_PUBLISHED = 24 * 60 * MINUTE;
 const PER_RUN = 3;
 const ASKS = 3; // per shop and check; the rest waits for the next minute
 const REMEMBERED = 300; // more than one check can bring
-const SWEEP_EVERY = 15; // minutes
+const SWEEP_EVERY = 10; // minutes
+const EARLY = 20_000; // next_at is set during a run, so a full wait would end just after a later run and cost a minute more
 
 /** A shop that says no is left alone for longer than one that merely failed. */
-const waitAfter = (e: unknown) => (/HTTP (403|429|5\d\d)/.test(String(e)) ? AFTER_REFUSAL : EVERY);
+const waitAfter = (e: unknown) => (/HTTP (403|429|5\d\d)/.test(String(e)) ? AFTER_REFUSAL : EVERY - EARLY);
 
 const later = (env: Env, store: string, at: number) => env.DB.prepare('UPDATE drop_quiet SET next_at = ? WHERE store = ?').bind(at, store);
 
@@ -74,7 +75,7 @@ async function check(env: Env, shop: Shop, budget: Budget): Promise<void> {
   const notes: D1PreparedStatement[] = [];
   if (newest === 0) {
     await env.DB.batch([
-      env.DB.prepare('UPDATE drop_quiet SET next_at = ?, newest = ? WHERE store = ?').bind(now + EVERY, list.length === 0 ? now : time(list[0]), store),
+      env.DB.prepare('UPDATE drop_quiet SET next_at = ?, newest = ? WHERE store = ?').bind(now + EVERY - EARLY, list.length === 0 ? now : time(list[0]), store),
       note(env, store, 'quiet start', `${list.length} products, last change ${list[0]?.updatedAt}`),
     ]);
     return;
@@ -103,6 +104,8 @@ async function check(env: Env, shop: Shop, budget: Budget): Promise<void> {
       const state = file.links[linkKey(`https://${host}/products/${p.handle}`)]?.[0];
       return state !== 1 && state !== 2 && (p.availableForSale || now - Date.parse(p.publishedAt) < JUST_PUBLISHED);
     });
+    // The newest pages first: a shop that touches hundreds of products at once must not hold up a new bottle.
+    waiting.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
     for (let n = 0; n < ASKS && waiting.length > 0 && budget.left >= 3; n++) {
       const batch = waiting.slice(0, PER_ASK);
       let answers: Awaited<ReturnType<typeof askShop>>;
@@ -147,7 +150,7 @@ async function check(env: Env, shop: Shop, budget: Budget): Promise<void> {
   // Not finished: the same changes come again next time, without those remembered.
   const upTo = waiting.length > 0 || changed.length === 0 ? newest : time(changed[changed.length - 1]);
   await env.DB.batch([
-    env.DB.prepare('UPDATE drop_quiet SET next_at = ?, newest = ?, seen = ? WHERE store = ?').bind(now + (wait ?? (waiting.length > 0 ? MINUTE : EVERY)), upTo, JSON.stringify(Object.fromEntries(Object.entries(seen).slice(-REMEMBERED))), store),
+    env.DB.prepare('UPDATE drop_quiet SET next_at = ?, newest = ?, seen = ? WHERE store = ?').bind(now + (wait ?? (waiting.length > 0 ? MINUTE : EVERY - EARLY)), upTo, JSON.stringify(Object.fromEntries(Object.entries(seen).slice(-REMEMBERED))), store),
     ...notes,
   ]);
 }
