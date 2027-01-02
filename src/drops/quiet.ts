@@ -124,8 +124,11 @@ async function check(env: Env, shop: Shop, budget: Budget): Promise<void> {
           // Its tags and description tell wine from whisky, and it has the price.
           const l = await look(url, budget);
           if (l.status === 429 || l.status === 403 || l.status >= 500) throw new Error(`HTTP ${l.status}`);
-          if (kindOf(l) === 'other') remember(p.handle, 1);
-          else if (l.available === true) {
+          const kind = kindOf(l);
+          if (kind !== 'spirit') {
+            remember(p.handle, 1);
+            if (kind === 'unknown') notes.push(note(env, store, 'quiet skip', JSON.stringify({ url, title: p.title, type: p.productType })));
+          } else if (l.available === true) {
             remember(p.handle, now);
             notes.push(note(env, store, entry === undefined ? 'new bottle' : 'restock', JSON.stringify({ url, title: p.title, price: l.price, changed: p.updatedAt })), seenInStock(env, store, url, l));
           }

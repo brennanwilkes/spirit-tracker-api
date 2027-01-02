@@ -13,16 +13,19 @@ const SCAN_LATER = 60 * MINUTE; // then up to a day
 const MAX_SIGHTINGS = 20; // a dispatch may carry 65,535 characters
 
 const TRACKED = /whisk|scotch|bourbon|\brye\b|\bmalt\b|\brh?um\b|\bgin\b/i;
-const OTHER = /wine|beer|cider|champagne|prosecco|\bsake\b|vodka|tequila|mezcal|liqueur|cooler|cognac|brandy/i;
+const OTHER = /wine|beer|cider|champagne|prosecco|\bsake\b|vodka|tequila|mezcal|liqueur|cooler|cognac|brandy|makgeolli|soju|shochu|baijiu/i;
+const NOT_A_BOTTLE = /cooler|ready[- ]to|cocktail|\bfees?\b|\bpop\b|\bmix(es|ers?)?\b|syrup|ticket|tasting|membership|event|gift card/i; // as a product type
 const CASK = /cask|barrel|finish|wood/i; // "Tequila Cask" may be a whisky
 
-/** From what a shop's page says. 'unknown' is treated as a spirit wherever a mistake would lose a bottle. */
+/** From what a shop's page says. 'unknown' is treated as a spirit for bottles a newsletter names, not for products that merely changed. */
 export function kindOf(l: Look): 'spirit' | 'other' | 'unknown' {
   const title = l.title ?? '';
   const [type = '', tags = '', ...description] = (l.about ?? '').split(' | ');
-  if (TRACKED.test(`${title} ${type} ${tags}`) || /\bspirits?\b/i.test(type)) return 'spirit';
+  if (NOT_A_BOTTLE.test(type) && !TRACKED.test(type)) return 'other';
+  if (TRACKED.test(`${title} ${type} ${tags}`)) return 'spirit';
   // Before the description: tequilas and cognacs mention the whiskey barrels they were aged in.
-  if (OTHER.test(type) || (OTHER.test(`${title} ${tags}`) && !CASK.test(`${title} ${tags}`))) return 'other';
+  if (OTHER.test(type.replace(/wines?\s*(&|and|\/|,)\s*spirits?/i, 'spirits')) || (OTHER.test(`${title} ${tags}`) && !CASK.test(`${title} ${tags}`))) return 'other';
+  if (/\bspirits?\b/i.test(type)) return 'spirit';
   return TRACKED.test(description.join(' ')) ? 'spirit' : 'unknown';
 }
 
